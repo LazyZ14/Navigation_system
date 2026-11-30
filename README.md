@@ -65,3 +65,22 @@ bash scripts/smoke_test.sh
 `.gitignore` 防止环境文件、轨迹、私钥与生成文件被误提交；`.dockerignore` 阻止这些文件进入构建上下文。高德浏览器 Key 在运行页面中可见，环境变量并不把它变为浏览器端秘密，应在控制台配置适用的域名等使用限制。当前源码扫描不等于历史清理：旧提交中出现过的凭证必须轮换，不能继续使用。
 
 详见 [架构](ARCHITECTURE.md)、[开发说明](DEVELOPMENT.md) 与 [隐私规范](DATA_POLICY.md)。历史方案位于 `docs/superpowers/`，不代表当前运行架构。
+
+## Ubuntu 车载摄像头识别
+
+视觉进程直接在能访问摄像头的 Ubuntu 主机上运行。使用 Python 3.11 或更新版本，在 `backend` 目录的虚拟环境中安装 `python -m pip install '.[vision]'`。
+
+USB 摄像头使用 V4L2 设备路径。设备重启后编号可能变化，有稳定设备链接时可使用 `/dev/v4l/by-id/` 下的路径。
+
+```bash
+cd backend
+python -m app.vision.stream_runner --source /dev/video0 --target-name '芙蓉餐馆' --events
+```
+
+RTSP 摄像头可通过环境变量传入 URL。先向当前进程环境注入 `VISION_SOURCE`，再运行：
+
+```bash
+python -m app.vision.stream_runner --target-name '芙蓉餐馆' --events
+```
+
+`--events` 将每帧识别结果以 JSON Lines 写到标准输出，将运行摘要写到标准错误。联调时可加 `--max-frames 120`，检查输出中是否出现 `ocr_ran: true`，以及目标出现在画面并满足连续命中门限时是否出现 `state: "locked"`。网络流默认打开和读取超时各为 5 秒。已运行的实时流断开后默认最多重新打开 3 次，重连后重新确认识别目标。无法恢复时进程以非零状态退出。

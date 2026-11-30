@@ -273,3 +273,36 @@ def test_keyboard_interrupt_still_releases_resources(tmp_path: Path) -> None:
     assert cap.released is True
     assert len(writers) == 1 and writers[0].released is True
     assert summary["frames_processed"] == 1
+
+
+def test_reconnect_resets_tracking_and_keeps_event_order() -> None:
+    frame = _FakeFrame(480, 640)
+    first = _FakeCapture([(True, frame)])
+    second = _FakeCapture([(True, frame), (True, frame)])
+    detection = OcrDetection(
+        text="芙蓉餐馆", conf=0.95, bbox=NormalizedBBox(x1=0.2, y1=0.2, x2=0.4, y2=0.3)
+    )
+    events: list[VisionFrameEvent] = []
+
+    def reconnect() -> _FakeCapture:
+        assert first.released
+        return second
+
+    summary = run_stream(
+        capture=first,
+        source_label="camera",
+        live=True,
+        target=TargetPoi(poi_id="p1", name="芙蓉餐馆"),
+        detector=_ScriptedDetector({0: [detection], 1: [detection], 2: [detection]}),
+        config=VisionConfig(ocr_every_n_frames=1, confirm_hits=2),
+        max_frames=3,
+        reconnect=reconnect,
+        on_event=events.append,
+    )
+
+    assert summary["frames_processed"] == 3
+    assert [event.frame_index for event in events] == [0, 1, 2]
+    assert [event.state for event in events] == [
+        VisionState.SEARCHING, VisionState.SEARCHING, VisionState.LOCKED
+    ]
+    assert first.released and second.released

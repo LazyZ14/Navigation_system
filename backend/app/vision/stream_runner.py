@@ -15,6 +15,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -29,7 +30,21 @@ from app.vision.models import (
 from app.vision.ocr_adapter import RapidOcrTextDetector
 from app.vision.pipeline import TargetPoiVisionPipeline
 
-_LIVE_SCHEMES = ("rtsp://", "rtsps://", "rtmp://", "http://", "https://", "/dev/video")
+_NETWORK_SCHEMES = ("rtsp://", "rtsps://", "rtmp://", "http://", "https://")
+_DEVICE_PREFIXES = ("/dev/video", "/dev/v4l/")
+
+
+def open_capture(source: int | str, timeout_ms: int) -> Any:
+    import cv2
+
+    if isinstance(source, str) and source.lower().startswith(_NETWORK_SCHEMES):
+        return cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms,
+        ])
+    if sys.platform.startswith("linux") and is_live_source(source):
+        return cv2.VideoCapture(source, cv2.CAP_V4L2)
+    return cv2.VideoCapture(source)
 
 
 def parse_source(raw_source: str) -> int | str:
@@ -40,7 +55,7 @@ def is_live_source(source: int | str) -> bool:
     if isinstance(source, int):
         return True
     lower = source.strip().lower()
-    return lower.startswith(_LIVE_SCHEMES)
+    return lower.startswith(_NETWORK_SCHEMES + _DEVICE_PREFIXES)
 
 
 def sanitize_fps(raw_fps: float | None, default_fps: float = 30.0) -> float:
@@ -190,9 +205,11 @@ def run_stream(
     resize_fn: Optional[Callable[[Any, tuple[int, int]], Any]] = None,
     rotate_fn: Optional[Callable[[Any, int], Any]] = None,
     on_event: Optional[Callable[[VisionFrameEvent], None]] = None,
+    reconnect: Optional[Callable[[], Any]] = None,
 ) -> dict[str, Any]:
     """Run targeted POI recognition over any VideoCapture-compatible stream safely."""
     if not capture.isOpened():
+        capture.release()
         raise RuntimeError(f"Failed to open video source: {source_label}")
 
     raw_fps = None
@@ -246,6 +263,8 @@ def run_stream(
     locked_segments: list[dict[str, Any]] = []
     active_seg: Optional[dict[str, Any]] = None
     frame_idx = 0
+    reconnections = 0
+    read_failed = False
     start_mono = clock()
 
     def _default_rotate(img: Any, deg: int) -> Any:
@@ -283,7 +302,23 @@ def run_stream(
                     corrupted_frames += 1
                 consecutive_read_failures += 1
                 if consecutive_read_failures >= failure_limit:
-                    break
+                    if not live:
+                        break
+                    if reconnect is None:
+                        read_failed = True
+                        break
+                    if active_seg is not None:
+                        locked_segments.append(active_seg)
+                        active_seg = None
+                    capture.release()
+                    capture = None
+                    capture = reconnect()
+                    if capture is None or not capture.isOpened():
+                        read_failed = True
+                        break
+                    reconnections += 1
+                    pipeline.set_target(target)
+                    consecutive_read_failures = 0
                 continue
             consecutive_read_failures = 0
 
@@ -362,6 +397,7 @@ def run_stream(
                 print(
                     f"[Progress] frame={frame_idx} t={ts_ms / 1000.0:.1f}s "
                     f"locked_frames={locked_frames} segments={len(locked_segments) + (1 if active_seg else 0)}",
+                    file=sys.stderr,
                     flush=True,
                 )
             if max_frames > 0 and frame_idx >= max_frames:
@@ -371,7 +407,8 @@ def run_stream(
     finally:
         if active_seg is not None:
             locked_segments.append(active_seg)
-        capture.release()
+        if capture is not None:
+            capture.release()
         if writer is not None:
             writer.release()
 
@@ -397,6 +434,8 @@ def run_stream(
         "corrupted_frames": corrupted_frames,
         "resolution_changes": resolution_changes,
         "ocr_runs": ocr_runs,
+        "reconnections": reconnections,
+        "read_failed": read_failed,
         "locked_frames": locked_frames,
         "locked_segments": locked_segments,
         "best_matched_text": best_match_text,
@@ -415,8 +454,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--source",
-        required=True,
-        help="Video path, RTSP URL, or USB camera index/device (e.g. 0 or /dev/video0)",
+        default=os.getenv("VISION_SOURCE"),
+        help="Video file, RTSP URL, or V4L2 device (defaults to VISION_SOURCE)",
     )
     parser.add_argument("--target-name", required=True, help="Confirmed destination POI name (e.g. 芙蓉餐馆)")
     parser.add_argument("--target-id", default="poi-cli", help="Target POI identifier")
@@ -435,7 +474,7 @@ def parse_args() -> argparse.Namespace:
         "--max-read-failures",
         type=int,
         default=0,
-        help="Max consecutive read failures before stopping (0=auto: 1 for file, 30 for live stream)",
+        help="Max consecutive read failures before stopping (0=auto: 1)",
     )
     parser.add_argument(
         "--rotate",
@@ -444,16 +483,24 @@ def parse_args() -> argparse.Namespace:
         help="Clockwise rotation degrees (auto reads container metadata)",
     )
     parser.add_argument("--font-path", default=None, help="Optional CJK font path")
-    return parser.parse_args()
+    parser.add_argument("--events", action="store_true", help="Emit frame events as JSON lines on stdout")
+    parser.add_argument("--timeout-ms", type=int, default=5000, help="Network open/read timeout in milliseconds")
+    parser.add_argument("--reconnect-attempts", type=int, default=3, help="Total reopen attempts (0 disables)")
+    args = parser.parse_args()
+    if not args.source or not args.source.strip():
+        parser.error("provide --source or set VISION_SOURCE")
+    if args.timeout_ms <= 0 or args.reconnect_attempts < 0:
+        parser.error("timeout must be positive and reconnect attempts must be nonnegative")
+    return args
 
 
 def main() -> None:
-    import cv2  # type: ignore
-
     args = parse_args()
-    source = parse_source(args.source)
+    source = parse_source(args.source.strip())
     live = is_live_source(source)
-    cap = cv2.VideoCapture(source)
+    source_label = str(source)
+    if isinstance(source, str) and source.lower().startswith(_NETWORK_SCHEMES):
+        source_label = source.split("://", 1)[0] + " stream"
 
     aliases = [a.strip() for a in args.aliases.split(",") if a.strip()]
     target = TargetPoi(poi_id=args.target_id, name=args.target_name, aliases=aliases)
@@ -464,12 +511,28 @@ def main() -> None:
         max_extrapolate_frames=max(15, args.ocr_every * 2),
     )
     detector = RapidOcrTextDetector(resize_max_side=args.resize_max_side)
-    max_failures = args.max_read_failures if args.max_read_failures > 0 else (30 if live else 1)
+    max_failures = args.max_read_failures if args.max_read_failures > 0 else 1
+    attempts_left = args.reconnect_attempts
+
+    def reopen() -> Any:
+        nonlocal attempts_left
+        while attempts_left:
+            attempts_left -= 1
+            print(f"Reopening {source_label}", file=sys.stderr, flush=True)
+            time.sleep(1)
+            candidate = open_capture(source, args.timeout_ms)
+            if candidate.isOpened() or attempts_left == 0:
+                return candidate
+            candidate.release()
+        return None
+
+    def emit_event(event: VisionFrameEvent) -> None:
+        print(event.model_dump_json(), flush=True)
 
     try:
         summary = run_stream(
-            capture=cap,
-            source_label=args.source,
+            capture=open_capture(source, args.timeout_ms),
+            source_label=source_label,
             live=live,
             target=target,
             detector=detector,
@@ -482,6 +545,8 @@ def main() -> None:
             output_scale=args.output_scale,
             output_stride=args.output_stride,
             font_path=args.font_path,
+            reconnect=reopen if live and attempts_left else None,
+            on_event=emit_event if args.events else None,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc
@@ -492,7 +557,9 @@ def main() -> None:
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    print(json.dumps(summary, ensure_ascii=False, indent=2), file=sys.stderr if args.events else sys.stdout)
+    if live and summary["read_failed"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
