@@ -65,3 +65,26 @@ bash scripts/smoke_test.sh
 `.gitignore` 防止环境文件、轨迹、私钥与生成文件被误提交；`.dockerignore` 阻止这些文件进入构建上下文。高德浏览器 Key 在运行页面中可见，环境变量并不把它变为浏览器端秘密，应在控制台配置适用的域名等使用限制。当前源码扫描不等于历史清理：旧提交中出现过的凭证必须轮换，不能继续使用。
 
 详见 [架构](ARCHITECTURE.md)、[开发说明](DEVELOPMENT.md) 与 [隐私规范](DATA_POLICY.md)。历史方案位于 `docs/superpowers/`，不代表当前运行架构。
+
+## Ubuntu 车载摄像头识别
+
+视觉进程直接在能访问摄像头的 Ubuntu 主机上运行。使用 Python 3.11 或更新版本，在 `backend` 目录的虚拟环境中安装 `python -m pip install '.[vision]'`。
+
+USB 摄像头使用 V4L2 设备路径。设备重启后编号可能变化，有稳定设备链接时可使用 `/dev/v4l/by-id/` 下的路径。
+
+```bash
+cd backend
+python -m app.vision.stream_runner --source /dev/video0 --target-name '芙蓉餐馆' --events
+```
+
+RTSP 摄像头可通过环境变量传入 URL。先向当前进程环境注入 `VISION_SOURCE`，再运行：
+
+```bash
+python -m app.vision.stream_runner --target-name '芙蓉餐馆' --events
+```
+
+`--events` 将每帧识别结果以 JSON Lines 写到标准输出，将运行摘要写到标准错误。联调时可加 `--max-frames 120`，检查输出中是否出现 `ocr_ran: true`，以及目标出现在画面并满足连续命中门限时是否出现 `state: "locked"`。网络流默认打开和读取超时各为 5 秒。已运行的实时流断开后默认最多重新打开 3 次，重连后重新确认识别目标。无法恢复时进程以非零状态退出。
+
+实时流达到连续读取失败阈值时，进程会在等待重连前输出 `state: "lost"`、`bbox: null` 和 `frame_available: false`。消费者收到后应立即清除识别框。该通知的 `frame_index` 指向下一帧，通知本身不计入处理帧数。恢复后的第一帧使用同一索引，且 `frame_available: true`。恢复后的识别重新累计连续命中次数。
+
+重连成功后重新读取源 FPS 和自动旋转元数据，`effective_fps` 报告最近成功打开的源的 FPS（无效值回退至 30）。显式 `--rotate` 设置继续生效。标注 MP4 的帧率与尺寸在写入首帧时确定，之后保持固定，后续帧按该尺寸缩放。
