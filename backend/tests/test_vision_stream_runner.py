@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.vision import stream_runner
 from app.vision.models import NormalizedBBox, OcrDetection, TargetPoi, VisionConfig, VisionFrameEvent, VisionState
 from app.vision.stream_runner import is_live_source, parse_source, run_stream, sanitize_fps
 from app.vision.tracker import SingleTargetTracker
@@ -185,7 +187,8 @@ def test_live_stream_uses_monotonic_timestamps_and_tolerates_corrupted_frames() 
     assert summary["resolution_changes"] == 1
     assert cap.set_calls == []  # never calls seek on live stream
     # Monotonic timestamps strictly increase and reflect clock (not 33ms offline math)
-    assert len(events) == 3
+    assert len(events) == 4
+    assert events[-1].frame_available is False
     assert events[0].timestamp_ms < events[1].timestamp_ms < events[2].timestamp_ms
     assert events[1].timestamp_ms - events[0].timestamp_ms >= 100
 
@@ -275,34 +278,141 @@ def test_keyboard_interrupt_still_releases_resources(tmp_path: Path) -> None:
     assert summary["frames_processed"] == 1
 
 
-def test_reconnect_resets_tracking_and_keeps_event_order() -> None:
+@pytest.mark.parametrize("recovery", ["slow", "none", "closed", "disabled"])
+def test_stream_loss_clears_locked_box_before_recovery(recovery: str) -> None:
     frame = _FakeFrame(480, 640)
-    first = _FakeCapture([(True, frame)])
-    second = _FakeCapture([(True, frame), (True, frame)])
+    first = _FakeCapture([(True, frame)] * 2)
+    second = _FakeCapture([(True, frame)] * 3, opened=recovery != "closed")
     detection = OcrDetection(
         text="芙蓉餐馆", conf=0.95, bbox=NormalizedBBox(x1=0.2, y1=0.2, x2=0.4, y2=0.3)
     )
     events: list[VisionFrameEvent] = []
+    clock = _StepClock()
 
-    def reconnect() -> _FakeCapture:
+    def reconnect() -> _FakeCapture | None:
         assert first.released
-        return second
+        assert events[-2].state == VisionState.LOCKED and events[-2].bbox is not None
+        assert events[-1].state == VisionState.LOST and events[-1].bbox is None
+        if recovery == "slow":
+            for _ in range(100):
+                clock()
+        return None if recovery == "none" else second
 
     summary = run_stream(
         capture=first,
         source_label="camera",
         live=True,
         target=TargetPoi(poi_id="p1", name="芙蓉餐馆"),
-        detector=_ScriptedDetector({0: [detection], 1: [detection], 2: [detection]}),
+        detector=_ScriptedDetector(dict.fromkeys([0, 1, 3, 4], [detection])),
         config=VisionConfig(ocr_every_n_frames=1, confirm_hits=2),
-        max_frames=3,
-        reconnect=reconnect,
+        max_frames=5,
+        reconnect=None if recovery == "disabled" else reconnect,
         on_event=events.append,
+        clock=clock,
     )
 
-    assert summary["frames_processed"] == 3
-    assert [event.frame_index for event in events] == [0, 1, 2]
-    assert [event.state for event in events] == [
-        VisionState.SEARCHING, VisionState.SEARCHING, VisionState.LOCKED
-    ]
-    assert first.released and second.released
+    lost = events[2]
+    assert lost.state == VisionState.LOST and lost.bbox is None and lost.matched_text is None
+    assert lost.frame_index == 2 and not lost.frame_available and not lost.ocr_ran
+    assert lost.timestamp_ms >= events[1].timestamp_ms
+    assert first.released
+    assert summary["read_failed"] is (recovery != "slow")
+    if recovery == "slow":
+        assert [event.frame_index for event in events] == [0, 1, 2, 2, 3, 4]
+        assert [event.state for event in events[3:]] == [
+            VisionState.SEARCHING, VisionState.SEARCHING, VisionState.LOCKED
+        ]
+        assert events[3].frame_available and events[3].bbox is None and events[3].matched_text is None
+        assert events[4].bbox is None
+        assert summary["frames_processed"] == 5
+        assert len(summary["locked_segments"]) == 2
+    else:
+        assert events[-1] is lost
+        assert summary["frames_processed"] == 2
+    assert second.released is (recovery in ("slow", "closed"))
+
+
+def test_cli_reconnect_budget_exhaustion_flushes_clear_event(monkeypatch, capsys) -> None:
+    frame = _FakeFrame(480, 640)
+    detection = OcrDetection(
+        text="芙蓉餐馆", conf=0.95, bbox=NormalizedBBox(x1=0.2, y1=0.2, x2=0.4, y2=0.3)
+    )
+    first = _FakeCapture([(True, frame)])
+    closed = _FakeCapture([], opened=False)
+    second = _FakeCapture([(True, frame)])
+    captures = iter([first, closed, second])
+    output: list[str] = []
+
+    def check_before_wait(seconds: float) -> None:
+        output.extend(capsys.readouterr().out.splitlines())
+        last_event = json.loads(output[-1])
+        assert last_event["state"] == "lost" and last_event["bbox"] is None
+
+    monkeypatch.setattr(stream_runner.sys, "argv", [
+        "stream_runner", "--source", "0", "--target-name", "芙蓉餐馆", "--events",
+        "--ocr-every", "1", "--confirm-hits", "1", "--reconnect-attempts", "2",
+    ])
+    monkeypatch.setattr(stream_runner, "open_capture", lambda *_: next(captures))
+    monkeypatch.setattr(stream_runner.time, "sleep", check_before_wait)
+    monkeypatch.setattr(
+        stream_runner, "RapidOcrTextDetector",
+        lambda **_: _ScriptedDetector({0: [detection], 1: [detection]}),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        stream_runner.main()
+
+    assert exc.value.code == 1
+    tail = capsys.readouterr()
+    output.extend(tail.out.splitlines())
+    events = [json.loads(line) for line in output]
+    assert [event["state"] for event in events] == ["locked", "lost", "locked", "lost"]
+    assert [event["frame_index"] for event in events] == [0, 1, 1, 2]
+    assert all(event["bbox"] is None and not event["frame_available"] for event in events[1::2])
+    assert first.released and closed.released and second.released
+    assert '"reconnections": 1' in tail.err and '"read_failed": true' in tail.err
+
+
+@pytest.mark.parametrize(
+    ("rotate", "fps", "expected_fps", "rotations"),
+    [("auto", 60.0, 60.0, [90]), ("auto", math.nan, 30.0, [90]), ("180", 60.0, 60.0, [180, 180])],
+)
+def test_reconnect_refreshes_metadata_but_keeps_writer_format(
+    tmp_path: Path, rotate: str, fps: float, expected_fps: float, rotations: list[int],
+) -> None:
+    frame = _FakeFrame(480, 640)
+    first = _FakeCapture([(True, frame)], fps=24.0)
+    second = _FakeCapture([(True, frame)], fps=fps, orientation=90)
+    actual_rotations: list[int] = []
+    writers: list[_FakeWriter] = []
+
+    def rotate_frame(image: _FakeFrame, degrees: int) -> _FakeFrame:
+        actual_rotations.append(degrees)
+        return _FakeFrame(image.width, image.height) if degrees == 90 else image
+
+    def make_writer(path: Path, output_fps: float, size: tuple[int, int]) -> _FakeWriter:
+        writer = _FakeWriter(path, output_fps, size)
+        writers.append(writer)
+        return writer
+
+    summary = run_stream(
+        capture=first,
+        source_label="camera",
+        live=True,
+        target=TargetPoi(poi_id="p1", name="芙蓉餐馆"),
+        detector=_ScriptedDetector({}),
+        config=VisionConfig(),
+        max_frames=2,
+        rotate=rotate,
+        rotate_fn=rotate_frame,
+        reconnect=lambda: second,
+        output_path=tmp_path / "recording.mp4",
+        writer_factory=make_writer,
+        overlay_fn=lambda frame, *_: frame,
+        resize_fn=lambda frame, size: _FakeFrame(size[1], size[0]),
+    )
+
+    assert actual_rotations == rotations
+    assert summary["effective_fps"] == expected_fps
+    assert len(writers) == 1 and writers[0].fps == 24.0
+    assert writers[0].written_shapes == [(640, 480)] * 2

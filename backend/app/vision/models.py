@@ -81,7 +81,7 @@ class VisionConfig(BaseModel):
 
 
 class VisionFrameEvent(BaseModel):
-    """Per-frame output event (also used as Stage 3 WebSocket payload)."""
+    """Recognition result or live capture status notification."""
 
     frame_index: int = Field(..., ge=0, examples=[120])
     timestamp_ms: int = Field(..., ge=0, examples=[4000])
@@ -93,6 +93,11 @@ class VisionFrameEvent(BaseModel):
     match_score: float = Field(default=0.0, ge=0.0, le=1.0, examples=[0.75])
     is_extrapolated: bool = Field(default=False)
     ocr_ran: bool = Field(default=False)
+    frame_available: bool = Field(
+        default=True,
+        description="False for a stream loss notification using the next frame index without consuming it.",
+        examples=[False],
+    )
 
 
 class TextDetector(Protocol):

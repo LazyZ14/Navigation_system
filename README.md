@@ -84,3 +84,7 @@ python -m app.vision.stream_runner --target-name '芙蓉餐馆' --events
 ```
 
 `--events` 将每帧识别结果以 JSON Lines 写到标准输出，将运行摘要写到标准错误。联调时可加 `--max-frames 120`，检查输出中是否出现 `ocr_ran: true`，以及目标出现在画面并满足连续命中门限时是否出现 `state: "locked"`。网络流默认打开和读取超时各为 5 秒。已运行的实时流断开后默认最多重新打开 3 次，重连后重新确认识别目标。无法恢复时进程以非零状态退出。
+
+实时流达到连续读取失败阈值时，进程会在等待重连前输出 `state: "lost"`、`bbox: null` 和 `frame_available: false`。消费者收到后应立即清除识别框。该通知的 `frame_index` 指向下一帧，通知本身不计入处理帧数。恢复后的第一帧使用同一索引，且 `frame_available: true`。恢复后的识别重新累计连续命中次数。
+
+重连成功后重新读取源 FPS 和自动旋转元数据，`effective_fps` 报告最近成功打开的源的 FPS（无效值回退至 30）。显式 `--rotate` 设置继续生效。标注 MP4 的帧率与尺寸在写入首帧时确定，之后保持固定，后续帧按该尺寸缩放。

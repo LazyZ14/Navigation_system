@@ -38,13 +38,20 @@ def open_capture(source: int | str, timeout_ms: int) -> Any:
     import cv2
 
     if isinstance(source, str) and source.lower().startswith(_NETWORK_SCHEMES):
-        return cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
+        capture = cv2.VideoCapture(source, cv2.CAP_FFMPEG, [
             cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms,
             cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms,
         ])
-    if sys.platform.startswith("linux") and is_live_source(source):
+    elif sys.platform.startswith("linux") and is_live_source(source):
         return cv2.VideoCapture(source, cv2.CAP_V4L2)
-    return cv2.VideoCapture(source)
+    else:
+        capture = cv2.VideoCapture(source)
+
+    if capture.isOpened():
+        # The runner applies both metadata-based and explicit rotation.
+        capture.set(cv2.CAP_PROP_ORIENTATION_AUTO, 0)
+    return capture
+
 
 
 def parse_source(raw_source: str) -> int | str:
@@ -183,6 +190,27 @@ def _percentile(values: list[float], pct: float) -> float:
     return float(ordered[idx])
 
 
+def _capture_metadata(capture: Any, rotate: str) -> tuple[float, int]:
+    raw_fps = None
+    try:
+        # CAP_PROP_FPS == 5 in OpenCV
+        raw_fps = capture.get(5)
+    except Exception:
+        raw_fps = None
+    fps = sanitize_fps(raw_fps, default_fps=30.0)
+
+    if rotate == "auto":
+        try:
+            # CAP_PROP_ORIENTATION_META == 48 in OpenCV
+            meta_rot = int(capture.get(48)) % 360
+        except Exception:
+            meta_rot = 0
+        rotate_deg = meta_rot if meta_rot in (0, 90, 180, 270) else 0
+    else:
+        rotate_deg = int(rotate)
+    return fps, rotate_deg
+
+
 def run_stream(
     *,
     capture: Any,
@@ -212,23 +240,7 @@ def run_stream(
         capture.release()
         raise RuntimeError(f"Failed to open video source: {source_label}")
 
-    raw_fps = None
-    try:
-        # CAP_PROP_FPS == 5 in OpenCV
-        raw_fps = capture.get(5)
-    except Exception:
-        raw_fps = None
-    fps = sanitize_fps(raw_fps, default_fps=30.0)
-
-    if rotate == "auto":
-        try:
-            # CAP_PROP_ORIENTATION_META == 48 in OpenCV
-            meta_rot = int(capture.get(48)) % 360
-        except Exception:
-            meta_rot = 0
-        rotate_deg = meta_rot if meta_rot in (0, 90, 180, 270) else 0
-    else:
-        rotate_deg = int(rotate)
+    fps, rotate_deg = _capture_metadata(capture, rotate)
 
     if start_frame > 0 and not live:
         try:
@@ -304,6 +316,15 @@ def run_stream(
                 if consecutive_read_failures >= failure_limit:
                     if not live:
                         break
+                    if on_event is not None:
+                        on_event(VisionFrameEvent(
+                            frame_index=frame_idx,
+                            timestamp_ms=max(0, int((clock() - start_mono) * 1000.0)),
+                            state=VisionState.LOST,
+                            target_poi_id=target.poi_id,
+                            target_name=target.name,
+                            frame_available=False,
+                        ))
                     if reconnect is None:
                         read_failed = True
                         break
@@ -317,6 +338,7 @@ def run_stream(
                         read_failed = True
                         break
                     reconnections += 1
+                    fps, rotate_deg = _capture_metadata(capture, rotate)
                     pipeline.set_target(target)
                     consecutive_read_failures = 0
                 continue
@@ -336,6 +358,7 @@ def run_stream(
                 out_w = max(2, int(round(fw * out_scale)) // 2 * 2)
                 out_h = max(2, int(round(fh * out_scale)) // 2 * 2)
                 out_size = (out_w, out_h)
+                # Keep the initial format for the lifetime of this output file.
                 candidate_writer = make_writer(raw_out_path, fps / out_stride, out_size)
                 if hasattr(candidate_writer, "isOpened") and not candidate_writer.isOpened():
                     raise RuntimeError(f"Failed to open video writer: {raw_out_path}")
@@ -483,7 +506,7 @@ def parse_args() -> argparse.Namespace:
         help="Clockwise rotation degrees (auto reads container metadata)",
     )
     parser.add_argument("--font-path", default=None, help="Optional CJK font path")
-    parser.add_argument("--events", action="store_true", help="Emit frame events as JSON lines on stdout")
+    parser.add_argument("--events", action="store_true", help="Emit recognition and stream loss events as JSON lines on stdout")
     parser.add_argument("--timeout-ms", type=int, default=5000, help="Network open/read timeout in milliseconds")
     parser.add_argument("--reconnect-attempts", type=int, default=3, help="Total reopen attempts (0 disables)")
     args = parser.parse_args()
