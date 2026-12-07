@@ -376,6 +376,9 @@ function bootstrapAmapPage(): void {
   let searchSeq = 0;
   let stagedSeq = 0;
   let sessionSeq = 0;
+  let pageEpoch = 0;
+  let geolocationSeq = 0;
+  let stagedSearchSeq = 0;
 
   let demoEngine: DemoPlaybackEngine | null = null;
   let demoTimer: ReturnType<typeof setInterval> | null = null;
@@ -383,6 +386,7 @@ function bootstrapAmapPage(): void {
   const searchGuard = new DrivingSearchGuard();
   let speechRecognitionInstance: any = null;
   let isRecording = false;
+  let speechEpoch = -1;
 
   const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const liveWsUrl = `${wsProtocol}//${window.location.host}/ws/gps/live`;
@@ -390,14 +394,18 @@ function bootstrapAmapPage(): void {
   const liveController = new AmapLiveController({
     onSnapshot: renderLiveSnapshot,
     requestRecalculateRoute: async (originGcj: GcjPoint) => {
-      if (!destLngLat || !mapAdapter.hasDriving()) return null;
+      const session = store.getState().activeSession;
+      if (!session || !destLngLat || !mapAdapter.hasDriving()) return null;
       store.dispatch({ type: "NAVIGATION_REROUTE_STARTED" });
       setOrigin([originGcj.lon, originGcj.lat], "偏航重算起点");
       const candidates = await planDrivingCandidates([originGcj.lon, originGcj.lat], destLngLat, true);
+      const current = store.getState().activeSession;
+      if (!current || current.sessionId !== session.sessionId || current.targetRevision !== session.targetRevision) return null;
       if (candidates && candidates.length > 0) {
         const best = candidates[0];
         mapAdapter.renderRoutePolyline(best.pathTuples);
         store.dispatch({ type: "NAVIGATION_REROUTE_RESOLVED", routeId: best.meta.routeId });
+        void sessionRepo.updateRoute(current.sessionId, current.destination, best.meta.routeId, current.targetRevision);
         return best.indexed;
       }
       store.dispatch({ type: "NAVIGATION_REROUTE_FAILED", error: "当前位置无可达驾车路线" });
@@ -489,7 +497,33 @@ function bootstrapAmapPage(): void {
     endConfirmModal.style.display = state.layout.endConfirmOpen ? "flex" : "none";
   }
 
-  store.subscribe((state) => renderFromState(state));
+  let spokenInstructionKey: string | null = null;
+  store.subscribe((state) => {
+    renderFromState(state);
+    const speech = window.speechSynthesis;
+    const session = state.activeSession;
+    if (!speech) return;
+    if (!session || !state.voiceGuidance.enabled || (state.appMode === "live" && state.gpsHealth.level === "unavailable")) {
+      if (spokenInstructionKey !== null) speech.cancel();
+      spokenInstructionKey = null;
+      return;
+    }
+    const text = session.arrivedNoticeVisible
+      ? `已到达${session.destination.name}附近`
+      : session.maneuver?.instruction;
+    if (!text) return;
+    const key = `${session.sessionId}:${session.targetRevision}:${session.routeId}:${session.maneuver?.stepIndex}:${text}`;
+    if (key === spokenInstructionKey) return;
+    spokenInstructionKey = key;
+    try {
+      speech.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "zh-CN";
+      speech.speak(utterance);
+    } catch {
+      // Speech availability must never interrupt navigation.
+    }
+  });
 
   // ==================== 辅助方法 ====================
 
@@ -523,10 +557,22 @@ function bootstrapAmapPage(): void {
         },
         arrived: tick.arrived,
       });
+      syncSessionProgress();
       if (tick.arrived) {
         stopDemoTicker();
       }
     }, DEMO_TICK_INTERVAL_MS);
+  }
+
+  function syncSessionProgress(): void {
+    const session = store.getState().activeSession;
+    if (!session) return;
+    void sessionRepo.updateProgress(session.sessionId, {
+      remainingDistanceM: session.remainingDistanceM,
+      etaSeconds: session.etaSeconds,
+      maneuver: session.maneuver,
+      arrivedNoticeVisible: session.arrivedNoticeVisible,
+    });
   }
 
   function updatePointsDisplay(): void {
@@ -611,6 +657,15 @@ function bootstrapAmapPage(): void {
   }
 
   function clearMapSessionState(): void {
+    pageEpoch += 1;
+    speechRecognitionInstance?.abort();
+    isRecording = false;
+    btnVoiceSearch.classList.remove("recording");
+    btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
+    searchSeq += 1;
+    stagedSearchSeq += 1;
+    poiResultsContainer.innerHTML = "";
+    poiResultsContainer.style.display = "none";
     stopDemoTicker();
     demoEngine?.end();
     demoEngine = null;
@@ -643,6 +698,8 @@ function bootstrapAmapPage(): void {
     }
 
     const searchToken = searchGuard.beginSearch();
+    const requestEpoch = pageEpoch;
+    const session = store.getState().activeSession;
     const destPoi: PoiDestination = {
       poiId: `dest-${searchToken}`,
       name: destName,
@@ -662,14 +719,21 @@ function bootstrapAmapPage(): void {
 
     return new Promise((resolve) => {
       mapAdapter.searchDriving(origin, dest, (status: string, result: any) => {
-        if (!searchGuard.acceptOrCleanupStale(searchToken, () => mapAdapter.clearDrivingOverlay())) {
+        const active = store.getState().activeSession;
+        if (requestEpoch !== pageEpoch || (isAutoRecalc && (!active || active.sessionId !== session?.sessionId || active.targetRevision !== session?.targetRevision))) {
+          resolve(null);
+          return;
+        }
+        if (!searchGuard.isCurrent(searchToken)) {
           resolve(null);
           return;
         }
 
-        if (status === "complete" && result.routes && result.routes.length > 0) {
+        const routes = status === "complete" && Array.isArray(result?.routes)
+          ? result.routes.filter((r: any) => buildIndexedAmapRoute(r).path.length >= 2) : [];
+        if (routes.length > 0) {
           hasStickyStatusAlert = false;
-          const candidates: PlannedRouteCandidate[] = result.routes.map((r: any, idx: number) => {
+          const candidates: PlannedRouteCandidate[] = routes.map((r: any, idx: number) => {
             const indexed = buildIndexedAmapRoute(r);
             return {
               meta: {
@@ -756,7 +820,7 @@ function bootstrapAmapPage(): void {
     const currentState = store.getState();
     const liveActive = isNavigationActive(currentState) && currentState.appMode === "live";
 
-    if (snap.displayPositionGcj && snap.rawWgs84) {
+    if (snap.gpsHealth !== "unavailable" && snap.displayPositionGcj && snap.rawWgs84) {
       const gcjTuple: [number, number] = [snap.displayPositionGcj.lon, snap.displayPositionGcj.lat];
       liveCoordsEl.innerHTML =
         `GCJ-02: ${gcjTuple[0].toFixed(5)}, ${gcjTuple[1].toFixed(5)}<br/>` +
@@ -765,7 +829,9 @@ function bootstrapAmapPage(): void {
       mapAdapter.upsertCarMarker(gcjTuple, snap.displayHeadingDeg);
 
       if (!liveActive) {
+        const firstOrigin = originLngLat === null;
         setOrigin(gcjTuple, "实车当前位置");
+        if (firstOrigin && destLngLat) void planDrivingCandidates(gcjTuple, destLngLat);
       }
 
       if (mapAdapter.isMounted()) {
@@ -778,7 +844,7 @@ function bootstrapAmapPage(): void {
       }
     }
 
-    if (snap.match && liveActive) {
+    if (snap.gpsHealth !== "unavailable" && snap.match && liveActive) {
       if (snap.arrived) {
         store.dispatch({ type: "NAVIGATION_ARRIVED" });
       } else {
@@ -794,6 +860,7 @@ function bootstrapAmapPage(): void {
           },
         });
       }
+      syncSessionProgress();
     }
 
     updatePointsDisplay();
@@ -840,7 +907,10 @@ function bootstrapAmapPage(): void {
     }
 
     const intentResult = analyzeUserIntent(cleanInput);
+    if (isNavigationActive(store.getState())) return;
     const reqToken = ++searchSeq;
+    const requestEpoch = pageEpoch;
+    const isCurrent = () => requestEpoch === pageEpoch && reqToken === searchSeq && !isNavigationActive(store.getState());
     store.dispatch({ type: "SEARCH_STARTED", query: cleanInput, requestToken: reqToken });
 
     aiAgentBubble.style.display = "flex";
@@ -868,6 +938,7 @@ function bootstrapAmapPage(): void {
     poiResultsContainer.innerHTML = `<div class="status-text">🔍 正在搜寻周边 5km 内的“${searchWord}”...</div>`;
 
     mapAdapter.searchNearBy(searchWord, centerCoords, 5000, (status: string, result: any) => {
+      if (!isCurrent()) return;
       if (status === "complete" && result.poiList?.pois?.length > 0) {
         const pois = result.poiList.pois;
         store.dispatch({
@@ -898,6 +969,7 @@ function bootstrapAmapPage(): void {
           `;
 
           card.addEventListener("click", () => {
+            if (!isCurrent()) return;
             mapAdapter.panTo([poiLng, poiLat]);
             if (store.getState().appMode === "live") {
               const snap = liveController.getSnapshot();
@@ -939,7 +1011,13 @@ function bootstrapAmapPage(): void {
 
   function searchStagedDestination(rawInput: string): void {
     const cleanInput = rawInput.trim();
-    if (!cleanInput || !mapAdapter.hasPlaceSearch()) return;
+    if (!cleanInput || !mapAdapter.hasPlaceSearch() || !store.getState().stagedChange.active) return;
+    const queryToken = ++stagedSearchSeq;
+    const session = store.getState().activeSession;
+    const isCurrent = () => {
+      const state = store.getState();
+      return state.stagedChange.active && queryToken === stagedSearchSeq && state.activeSession?.sessionId === session?.sessionId && state.activeSession?.targetRevision === session?.targetRevision;
+    };
 
     const currentOrigin =
       originLngLat ?? mapAdapter.getCenterTuple() ?? ([113.5786, 22.3734] as [number, number]);
@@ -948,6 +1026,7 @@ function bootstrapAmapPage(): void {
     stagedRoutePreviewEl.style.display = "none";
 
     mapAdapter.searchNearBy(cleanInput, currentOrigin, 5000, (status: string, result: any) => {
+      if (!isCurrent()) return;
       if (status === "complete" && result.poiList?.pois?.length > 0) {
         stagedPoiResultsEl.innerHTML = "";
         result.poiList.pois.slice(0, 5).forEach((poi: any, index: number) => {
@@ -963,7 +1042,9 @@ function bootstrapAmapPage(): void {
             <div class="poi-card-address">${poi.address || poi.type || ""}</div>
           `;
           card.addEventListener("click", () => {
+            if (!isCurrent()) return;
             const token = ++stagedSeq;
+            stagedCandidates = [];
             const candidateDest: PoiDestination = {
               poiId: poi.id || `staged-${token}`,
               name: poi.name,
@@ -982,11 +1063,16 @@ function bootstrapAmapPage(): void {
             const startTuple: [number, number] =
               store.getState().appMode === "live" && liveSnap.displayPositionGcj
                 ? [liveSnap.displayPositionGcj.lon, liveSnap.displayPositionGcj.lat]
-                : originLngLat ?? currentOrigin;
+                : store.getState().demoPlayback.currentPositionWgs84
+                  ? toAmapLngLatTuple(store.getState().demoPlayback.currentPositionWgs84!)
+                  : originLngLat ?? currentOrigin;
 
             mapAdapter.searchDriving(startTuple, [poiLng, poiLat], (rStatus: string, rResult: any) => {
-              if (rStatus === "complete" && rResult.routes?.length > 0) {
-                stagedCandidates = rResult.routes.map((r: any, idx: number) => {
+              if (!isCurrent() || store.getState().stagedChange.requestToken !== token) return;
+              const routes = rStatus === "complete" && Array.isArray(rResult?.routes)
+                ? rResult.routes.filter((r: any) => buildIndexedAmapRoute(r).path.length >= 2) : [];
+              if (routes.length > 0) {
+                stagedCandidates = routes.map((r: any, idx: number) => {
                   const indexed = buildIndexedAmapRoute(r);
                   return {
                     meta: {
@@ -1131,6 +1217,12 @@ function bootstrapAmapPage(): void {
     const chosen = previewCandidates[state.routePreview.selectedIndex];
     if (!chosen || !state.routePreview.destination) return;
 
+    pageEpoch += 1;
+    searchGuard.invalidateSession();
+    speechRecognitionInstance?.abort();
+    isRecording = false;
+    btnVoiceSearch.classList.remove("recording");
+    btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
     const sessionId = `${state.appMode}-${++sessionSeq}`;
     store.dispatch({ type: "START_NAVIGATION", sessionId });
     mapAdapter.clearPoiMarkers();
@@ -1166,6 +1258,7 @@ function bootstrapAmapPage(): void {
 
   // 分段更换目的地（UI-20）
   btnChangeDestination.addEventListener("click", () => {
+    stagedSearchSeq += 1;
     stagedCandidates = [];
     inputStagedKeyword.value = "";
     stagedPoiResultsEl.style.display = "none";
@@ -1181,13 +1274,15 @@ function bootstrapAmapPage(): void {
     }
   });
   btnCancelStaged.addEventListener("click", () => {
+    stagedSearchSeq += 1;
     stagedCandidates = [];
     store.dispatch({ type: "CANCEL_STAGED_CHANGE" });
   });
   btnCommitStaged.addEventListener("click", () => {
     const prevState = store.getState();
     const chosen = stagedCandidates[prevState.stagedChange.selectedIndex];
-    if (!chosen || !prevState.stagedChange.draftDestination || !prevState.activeSession) return;
+    if (!chosen || prevState.stagedChange.status !== "ready" || chosen.meta.routeId !== prevState.stagedChange.draftRoutes[prevState.stagedChange.selectedIndex]?.routeId || !prevState.stagedChange.draftDestination || !prevState.activeSession) return;
+    searchGuard.invalidateSession();
 
     const newDest = prevState.stagedChange.draftDestination;
     store.dispatch({ type: "COMMIT_STAGED_CHANGE" });
@@ -1284,6 +1379,7 @@ function bootstrapAmapPage(): void {
     speechRecognitionInstance.interimResults = false;
 
     speechRecognitionInstance.onstart = () => {
+      if (speechEpoch !== pageEpoch) return;
       isRecording = true;
       btnVoiceSearch.classList.add("recording");
       btnVoiceSearch.textContent = "⏹ 正在倾听，点击停止";
@@ -1291,6 +1387,7 @@ function bootstrapAmapPage(): void {
     };
 
     speechRecognitionInstance.onresult = (event: any) => {
+      if (speechEpoch !== pageEpoch || isNavigationActive(store.getState())) return;
       const transcript = event.results[0][0].transcript.replace(/[。？！，]/g, "").trim();
       inputPoiKeyword.value = transcript;
       statusEl.textContent = `🎙️ 识别成功：“${transcript}”，正在搜索...`;
@@ -1298,6 +1395,7 @@ function bootstrapAmapPage(): void {
     };
 
     speechRecognitionInstance.onerror = (event: any) => {
+      if (speechEpoch !== pageEpoch) return;
       isRecording = false;
       btnVoiceSearch.classList.remove("recording");
       btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
@@ -1305,6 +1403,7 @@ function bootstrapAmapPage(): void {
     };
 
     speechRecognitionInstance.onend = () => {
+      if (speechEpoch !== pageEpoch) return;
       isRecording = false;
       btnVoiceSearch.classList.remove("recording");
       btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
@@ -1315,6 +1414,7 @@ function bootstrapAmapPage(): void {
         speechRecognitionInstance.stop();
       } else {
         try {
+          speechEpoch = pageEpoch;
           speechRecognitionInstance.start();
         } catch {
           speechRecognitionInstance.stop();
@@ -1343,11 +1443,18 @@ function bootstrapAmapPage(): void {
 
         if (action.clearDestination) {
           mapAdapter.clearDestinationMarker();
+          mapAdapter.clearRoutePolyline();
+          searchGuard.invalidateSession();
+          previewCandidates = [];
+          routeResultBox.style.display = "none";
+          routeAlternativesWrap.style.display = "none";
+          store.dispatch({ type: "CLEAR_ROUTE_PREVIEW" });
           destLngLat = null;
         }
 
         if (action.target === "origin") {
           setOrigin(clickedLngLat);
+          if (destLngLat) void planDrivingCandidates(clickedLngLat, destLngLat);
         } else {
           if (store.getState().appMode === "live") {
             const snap = liveController.getSnapshot();
@@ -1364,8 +1471,12 @@ function bootstrapAmapPage(): void {
 
       // Demo 浏览器定位
       btnLocate.addEventListener("click", () => {
+        if (store.getState().appMode !== "demo" || isNavigationActive(store.getState())) return;
+        const requestEpoch = pageEpoch;
+        const token = ++geolocationSeq;
         locationInfoEl.textContent = "正在请求浏览器定位...";
         mapAdapter.getCurrentPosition((status: string, result: any) => {
+          if (requestEpoch !== pageEpoch || token !== geolocationSeq || store.getState().appMode !== "demo" || isNavigationActive(store.getState())) return;
           if (status === "complete") {
             const gcjLat = result.position.lat;
             const gcjLon = result.position.lng;

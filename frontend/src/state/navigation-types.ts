@@ -186,6 +186,7 @@ export type Action =
   | { type: "SEARCH_RESOLVED"; requestToken: number; results: PoiDestination[] }
   | { type: "SEARCH_FAILED"; requestToken: number; error: string }
   | { type: "CLEAR_SEARCH" }
+  | { type: "CLEAR_ROUTE_PREVIEW" }
   | { type: "SELECT_PREVIEW_ORIGIN"; originWgs84: Wgs84Position | null }
   | {
       type: "ROUTE_PREVIEW_STARTED";
@@ -276,7 +277,10 @@ export const noopCameraPort: CameraPort = {
  * Port interface for Phase 4 authoritative Navigation Session repository (WGS-84 only).
  * Phase 1A/1B uses an in-memory adapter to avoid UI rewrites when HTTP persistence lands.
  */
+export type NavigationProgress = Pick<ActiveSessionSlice, "remainingDistanceM" | "etaSeconds" | "maneuver" | "arrivedNoticeVisible">;
+
 export interface NavigationSessionRecord {
+  progress?: NavigationProgress;
   sessionId: string;
   revision: number;
   targetRevision: number;
@@ -293,6 +297,7 @@ export interface NavigationSessionRepository {
     routeId: string,
     targetRevision: number,
   ): Promise<NavigationSessionRecord | null>;
+  updateProgress(sessionId: string, progress: NavigationProgress): Promise<void>;
   endSession(sessionId: string): Promise<void>;
   getActiveSession(): Promise<NavigationSessionRecord | null>;
 }
@@ -311,9 +316,14 @@ export function createInMemorySessionRepository(): NavigationSessionRepository {
         destination,
         routeId,
         targetRevision,
+        progress: undefined,
         revision: active.revision + 1,
       };
       return { ...active };
+    },
+    async updateProgress(sessionId, progress) {
+      if (!active || active.sessionId !== sessionId) return;
+      active = { ...active, progress: { ...progress }, revision: active.revision + 1 };
     },
     async endSession(sessionId) {
       if (active && active.sessionId === sessionId) {

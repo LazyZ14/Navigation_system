@@ -249,6 +249,9 @@ export function navigationReducer(state: AppState, action: Action): AppState {
         search: createEmptySearch(state.search.inputMode, state.search.requestToken + 1),
       };
 
+    case "CLEAR_ROUTE_PREVIEW":
+      return { ...state, lifecycle: "idle", routePreview: createEmptyRoutePreview(state.routePreview.requestToken + 1) };
+
     case "SELECT_PREVIEW_ORIGIN":
       return {
         ...state,
@@ -615,6 +618,9 @@ export function navigationReducer(state: AppState, action: Action): AppState {
           rerouteError: null,
         },
         stagedChange: createEmptyStagedChange(state.stagedChange.requestToken + 1),
+        demoPlayback: state.appMode === "demo"
+          ? { ...createEmptyDemoPlayback(), status: "playing", currentPositionWgs84: state.demoPlayback.currentPositionWgs84 }
+          : state.demoPlayback,
         ocr: {
           ...state.ocr,
           visionState: "idle",

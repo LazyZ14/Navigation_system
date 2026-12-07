@@ -199,3 +199,21 @@ describe("Phase 1B UI helpers (UI-19, UI-20, UI-41/42, UI-45/46, UI-48, UI-57)",
     expect(deriveDrawerViewModel(state).panelMode).toBe("staged_change");
   });
 });
+
+
+describe("GPS stale guidance", () => {
+  it("marks frozen live guidance unavailable and clears the notice on recovery", () => {
+    const state = createInitialAppState({ appMode: "live" });
+    state.lifecycle = "navigating";
+    state.activeSession = {
+      sessionId: "synthetic", targetRevision: 1, routeId: "route",
+      destination: { poiId: "end", name: "终点", position: { lat: 22.3, lon: 113.5 } },
+      remainingDistanceM: 500, etaSeconds: 100,
+      maneuver: { instruction: "直行", distanceM: 500 },
+      arrivedNoticeVisible: false, rerouting: false, rerouteError: null,
+    };
+    expect(deriveTopTurnBarModel(state).secondaryText).toContain("定位不可用");
+    state.gpsHealth.level = "normal";
+    expect(deriveTopTurnBarModel(state).secondaryText).not.toContain("定位不可用");
+  });
+});

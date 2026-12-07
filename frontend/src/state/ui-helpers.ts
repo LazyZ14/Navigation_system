@@ -82,6 +82,15 @@ export function deriveTopTurnBarModel(state: AppState): TopTurnBarModel {
     };
   }
 
+  if (state.appMode === "live" && state.gpsHealth.level === "unavailable") {
+    return {
+      visible: true,
+      isArrived: false,
+      primaryText: state.activeSession.maneuver?.instruction ?? "等待定位恢复",
+      secondaryText: "定位不可用 · 导航信息已冻结，等待有效 GPS 信号",
+    };
+  }
+
   if (state.lifecycle === "arrived_nearby" || state.activeSession.arrivedNoticeVisible) {
     return {
       visible: true,
