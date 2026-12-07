@@ -295,6 +295,69 @@
             <button id="btn-demo-pause-resume" class="btn-playback" type="button">⏸ 暂停</button>
             <button id="btn-demo-restart" class="btn-playback" type="button">↺ 重新开始</button>
           </div>
+
+          <!-- 地图紧凑控制区（UI-38：全览与回正常显，2D/3D 与缩放收敛在更多菜单） -->
+          <div id="map-controls-dock" class="map-controls-dock" aria-label="地图视角控制">
+            <button id="btn-map-overview" class="map-ctrl-btn" type="button" title="路线全览">
+              🗺 全览
+            </button>
+            <button id="btn-map-recenter" class="map-ctrl-btn" type="button" title="回正跟随车辆">
+              🎯 回正
+            </button>
+            <div class="map-more-wrap">
+              <button
+                id="btn-map-more"
+                class="map-ctrl-btn"
+                type="button"
+                aria-expanded="false"
+                title="更多地图控制"
+              >
+                ⋯ 更多
+              </button>
+              <div id="map-more-menu" class="map-more-menu" style="display: none;">
+                <button id="btn-map-perspective" class="map-more-item" type="button">
+                  视角：3D（切 2D）
+                </button>
+                <button id="btn-map-zoom-in" class="map-more-item" type="button">
+                  ＋ 放大地图
+                </button>
+                <button id="btn-map-zoom-out" class="map-more-item" type="button">
+                  － 缩小地图
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 可拖拽分屏分隔条（UI-13, UI-37, UI-55：仅实车导航分屏态显示） -->
+        <div
+          id="split-divider"
+          class="split-divider"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整地图与视频分屏比例"
+          tabindex="0"
+          style="display: none;"
+        >
+          <span class="split-divider-grip" aria-hidden="true"></span>
+        </div>
+
+        <!-- 右侧实景视频与视觉 AR 槽位（Phase 2 占位态，UI-09, UI-15, UI-37, UI-39） -->
+        <section id="vision-pane" class="vision-pane" aria-label="实景视频视图" style="display: none;">
+          <div class="vision-pane-toolbar">
+            <button id="btn-split-reset" class="vision-tool-btn" type="button" title="恢复默认 40/60 分屏">
+              ↺ 恢复 40/60
+            </button>
+            <button id="btn-video-fullscreen" class="vision-tool-btn" type="button" title="切换视频全屏">
+              ⛶ 全屏视频
+            </button>
+          </div>
+          <div id="vision-placeholder" class="vision-placeholder">
+            <div class="vision-placeholder-badge">📷 实景摄像头待接入（Phase 3）</div>
+            <div class="vision-placeholder-desc">
+              分屏与地图导航独立运行；摄像头未就绪或离线时，左侧导航与指引不受影响。
+            </div>
+          </div>
         </section>
       </div>
 

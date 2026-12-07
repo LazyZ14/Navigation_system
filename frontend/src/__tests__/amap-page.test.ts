@@ -220,4 +220,45 @@ describe("navigation page integration", () => {
     sdk.geolocations[0]("complete", { position: { lng: 113.6, lat: 22.4 } });
     expect(el("#points-status").innerHTML).toContain("等待手机/GNSS");
   });
+
+  it("enters live split on Live Start, toggles video fullscreen, and preserves 2D/3D across overview & recenter (Phase 2)", async () => {
+    await boot();
+    el("#btn-mode-live").click();
+    const { gcj02ToWgs84 } = await import("../coord-transform");
+    const wgs = gcj02ToWgs84(22.37, 113.58);
+    sdk.sockets.at(-1).onmessage({
+      data: JSON.stringify({
+        device_id: "synthetic",
+        stream_id: "test",
+        sequence: 1,
+        ...wgs,
+        accuracy_m: 5,
+        speed_mps: 10,
+        heading_deg: 90,
+        timestamp: new Date().toISOString(),
+        received_at: new Date().toISOString(),
+      }),
+    });
+    sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
+    sdk.searches.at(-1).callback("complete", { routes: [route()] });
+    el("#btn-start-navigation").click();
+
+    // Live Start opens split divider & vision pane
+    expect(el("#split-divider").style.display).toBe("flex");
+    expect(el("#vision-pane").style.display).toBe("flex");
+
+    // Toggle video fullscreen on & off
+    el("#btn-video-fullscreen").click();
+    expect(el("#split-divider").style.display).toBe("none");
+    expect(el("#vision-pane").style.display).toBe("flex");
+    el("#btn-video-fullscreen").click();
+    expect(el("#split-divider").style.display).toBe("flex");
+
+    // Switch 3D -> 2D, enter overview, then recenter -> 2D persists
+    el("#btn-map-perspective").click();
+    expect(el("#btn-map-perspective").textContent).toContain("2D");
+    el("#btn-map-overview").click();
+    el("#btn-map-recenter").click();
+    expect(el("#btn-map-perspective").textContent).toContain("2D");
+  });
 });

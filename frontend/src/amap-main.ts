@@ -27,12 +27,16 @@ import {
   type RouteAlternative,
 } from "./state/navigation-types";
 import {
+  clampSplitRatio,
+  DEFAULT_SPLIT_RATIO,
   deriveDemoPlaybackBarModel,
   deriveDrawerViewModel,
   deriveTopTurnBarModel,
   formatEtaMinutes,
   formatRemainingDistance,
+  loadSplitRatioPreference,
   loadVoicePreference,
+  saveSplitRatioPreference,
   saveVoicePreference,
   shouldDismissDrawerOnMapPointer,
   type PointerPoint,
@@ -44,6 +48,7 @@ import {
   toAmapLngLatTuple,
 } from "./adapters/amap-map-adapter";
 import { DemoPlaybackEngine } from "./adapters/demo-playback-engine";
+import { MapCameraController } from "./adapters/map-camera-controller";
 
 export interface MapClickAction {
   target: "origin" | "destination";
@@ -250,7 +255,21 @@ function extractRouteTuples(indexed: IndexedAmapRoute): [number, number][] {
 }
 
 function bootstrapAmapPage(): void {
+  const workspaceShellEl = document.querySelector<HTMLDivElement>("#workspace-shell")!;
   const mapContainerEl = document.querySelector<HTMLDivElement>("#amap-container")!;
+  const splitDividerEl = document.querySelector<HTMLDivElement>("#split-divider")!;
+  const visionPaneEl = document.querySelector<HTMLElement>("#vision-pane")!;
+  const btnSplitReset = document.querySelector<HTMLButtonElement>("#btn-split-reset")!;
+  const btnVideoFullscreen = document.querySelector<HTMLButtonElement>("#btn-video-fullscreen")!;
+
+  const btnMapOverview = document.querySelector<HTMLButtonElement>("#btn-map-overview")!;
+  const btnMapRecenter = document.querySelector<HTMLButtonElement>("#btn-map-recenter")!;
+  const btnMapMore = document.querySelector<HTMLButtonElement>("#btn-map-more")!;
+  const mapMoreMenu = document.querySelector<HTMLDivElement>("#map-more-menu")!;
+  const btnMapPerspective = document.querySelector<HTMLButtonElement>("#btn-map-perspective")!;
+  const btnMapZoomIn = document.querySelector<HTMLButtonElement>("#btn-map-zoom-in")!;
+  const btnMapZoomOut = document.querySelector<HTMLButtonElement>("#btn-map-zoom-out")!;
+
   const controlPanelEl = document.querySelector<HTMLElement>("#control-panel")!;
   const btnDrawerCollapse = document.querySelector<HTMLButtonElement>("#btn-drawer-collapse")!;
   const btnDrawerReopen = document.querySelector<HTMLButtonElement>("#btn-drawer-reopen")!;
@@ -351,19 +370,29 @@ function bootstrapAmapPage(): void {
 
   // 核心适配器、端口与状态 Store
   const mapAdapter = new AmapMapAdapter();
+  const cameraController = new MapCameraController();
   const cameraPort = noopCameraPort;
   const sessionRepo = createInMemorySessionRepository();
 
   const initialMode: AmapAppMode =
     new URLSearchParams(window.location.search).get("mode") === "live" ? "live" : "demo";
   const initialVoiceEnabled = loadVoicePreference(window.localStorage);
+  const initialSplitRatio = loadSplitRatioPreference(window.localStorage);
 
   const store = createNavigationStore(
     createInitialAppState({
       appMode: initialMode,
       voiceGuidanceEnabled: initialVoiceEnabled,
+      splitRatio: initialSplitRatio,
     }),
   );
+
+  let lastRenderedViewMode = store.getState().layout.viewMode;
+  let lastRenderedSplitRatio = store.getState().layout.splitRatio;
+  let lastVehicleGcj: GcjPoint | null = null;
+  let lastVehicleHeadingDeg: number | null = null;
+  let lastVehicleSpeedMps: number | null = null;
+  let mapMoreMenuOpen = false;
 
   let originLngLat: [number, number] | null = null;
   let destLngLat: [number, number] | null = null;
@@ -495,6 +524,39 @@ function bootstrapAmapPage(): void {
 
     // 10. 结束导航二次确认弹窗（UI-31）
     endConfirmModal.style.display = state.layout.endConfirmOpen ? "flex" : "none";
+
+    // 11. 响应式分屏外壳与视频全屏（UI-08, UI-13, UI-37, UI-39）
+    const isSplit = state.layout.viewMode === "live_split";
+    const isVideoFull = state.layout.viewMode === "live_video_fullscreen";
+    workspaceShellEl.classList.toggle("single-map", state.layout.viewMode === "single_map");
+    workspaceShellEl.classList.toggle("live-split", isSplit);
+    workspaceShellEl.classList.toggle("live-video-fullscreen", isVideoFull);
+    if (typeof workspaceShellEl.style.setProperty === "function") {
+      workspaceShellEl.style.setProperty("--split-ratio", state.layout.splitRatio.toFixed(4));
+    }
+    splitDividerEl.style.display = isSplit ? "flex" : "none";
+    visionPaneEl.style.display = isSplit || isVideoFull ? "flex" : "none";
+    btnVideoFullscreen.textContent = isVideoFull ? "⤢ 恢复分屏" : "⛶ 全屏视频";
+    btnSplitReset.style.display = isSplit ? "inline-flex" : "none";
+
+    if (
+      state.layout.viewMode !== lastRenderedViewMode ||
+      Math.abs(state.layout.splitRatio - lastRenderedSplitRatio) > 0.0001
+    ) {
+      lastRenderedViewMode = state.layout.viewMode;
+      lastRenderedSplitRatio = state.layout.splitRatio;
+      if (state.layout.viewMode !== "live_video_fullscreen") {
+        mapAdapter.resize();
+      }
+    }
+
+    // 12. 紧凑地图控制区（UI-23, UI-35, UI-36, UI-38）
+    btnMapOverview.classList.toggle("active", state.mapCamera.viewportMode === "overview");
+    btnMapRecenter.classList.toggle("active", state.mapCamera.viewportMode === "following");
+    btnMapPerspective.textContent =
+      state.mapCamera.perspective === "3d" ? "视角：3D（切 2D）" : "视角：2D（切 3D）";
+    mapMoreMenu.style.display = mapMoreMenuOpen ? "flex" : "none";
+    btnMapMore.setAttribute("aria-expanded", String(mapMoreMenuOpen));
   }
 
   let spokenInstructionKey: string | null = null;
@@ -540,7 +602,11 @@ function bootstrapAmapPage(): void {
       if (!demoEngine) return;
       const tick = demoEngine.tick(DEMO_TICK_INTERVAL_MS);
       const gcjTuple = gcj02ToTuple(tick.positionGcj02);
+      lastVehicleGcj = { lat: tick.positionGcj02.lat, lon: tick.positionGcj02.lon };
+      lastVehicleHeadingDeg = tick.headingDeg;
+      lastVehicleSpeedMps = 13.89;
       mapAdapter.upsertCarMarker(gcjTuple, tick.headingDeg);
+      applyFollowCameraIfNeeded(tick.remainingDistanceM);
       store.dispatch({
         type: "DEMO_TICK",
         stepIndex: tick.currentStepIndex,
@@ -562,6 +628,29 @@ function bootstrapAmapPage(): void {
         stopDemoTicker();
       }
     }, DEMO_TICK_INTERVAL_MS);
+  }
+
+  function applyFollowCameraIfNeeded(distanceToNextManeuverM: number | null): void {
+    const state = store.getState();
+    if (!mapAdapter.isMounted() || !lastVehicleGcj) return;
+    if (!isNavigationActive(state) || state.mapCamera.viewportMode !== "following") return;
+    if (state.layout.viewMode === "live_video_fullscreen") return;
+
+    const frame = cameraController.computeFollowFrame({
+      vehicleGcj: lastVehicleGcj,
+      headingDeg: lastVehicleHeadingDeg,
+      speedMps: lastVehicleSpeedMps,
+      gpsHealth: state.appMode === "live" ? state.gpsHealth.level : "normal",
+      distanceToNextManeuverM,
+      perspective: state.mapCamera.perspective,
+      viewportHeightPx: mapContainerEl.clientHeight || 800,
+    });
+    mapAdapter.applyFollowCamera(
+      [frame.centerGcj.lon, frame.centerGcj.lat],
+      frame.zoom,
+      frame.pitchDeg,
+      frame.rotationDeg,
+    );
   }
 
   function syncSessionProgress(): void {
@@ -685,6 +774,10 @@ function bootstrapAmapPage(): void {
     stagedRoutePreviewEl.style.display = "none";
     stagedPoiResultsEl.style.display = "none";
     liveController.clearRoute();
+    cameraController.reset();
+    lastVehicleGcj = null;
+    lastVehicleHeadingDeg = null;
+    lastVehicleSpeedMps = null;
     updatePointsDisplay();
   }
 
@@ -827,6 +920,9 @@ function bootstrapAmapPage(): void {
         `WGS-84: ${snap.rawWgs84.lon.toFixed(5)}, ${snap.rawWgs84.lat.toFixed(5)}`;
 
       mapAdapter.upsertCarMarker(gcjTuple, snap.displayHeadingDeg);
+      lastVehicleGcj = { ...snap.displayPositionGcj };
+      lastVehicleHeadingDeg = snap.displayHeadingDeg;
+      lastVehicleSpeedMps = snap.speedKmh !== null ? snap.speedKmh / 3.6 : null;
 
       if (!liveActive) {
         const firstOrigin = originLngLat === null;
@@ -839,7 +935,7 @@ function bootstrapAmapPage(): void {
           mapAdapter.setZoomAndCenter(16, gcjTuple);
           hasCenteredLiveVehicle = true;
         } else if (liveActive) {
-          mapAdapter.panTo(gcjTuple);
+          applyFollowCameraIfNeeded(snap.match?.remainingDistanceM ?? null);
         }
       }
     }
@@ -1361,6 +1457,123 @@ function bootstrapAmapPage(): void {
     }
   });
 
+  // ==================== Phase 2：分屏拖拽、视频全屏与紧凑地图控制 ====================
+
+  function updateSplitRatioFromClientX(clientX: number): void {
+    const rect =
+      typeof workspaceShellEl.getBoundingClientRect === "function"
+        ? workspaceShellEl.getBoundingClientRect()
+        : { left: 0, width: window.innerWidth || 1200 };
+    const width = rect.width > 0 ? rect.width : 1200;
+    const rawRatio = (clientX - rect.left) / width;
+    const clamped = clampSplitRatio(rawRatio, width);
+    saveSplitRatioPreference(window.localStorage, clamped);
+    store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: clamped });
+  }
+
+  let isDraggingSplit = false;
+  splitDividerEl.addEventListener("pointerdown", (e: PointerEvent) => {
+    if (store.getState().layout.viewMode !== "live_split") return;
+    isDraggingSplit = true;
+    splitDividerEl.classList.add("dragging");
+    if (typeof splitDividerEl.setPointerCapture === "function" && typeof e.pointerId === "number") {
+      try {
+        splitDividerEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure in synthetic tests
+      }
+    }
+  });
+  window.addEventListener("pointermove", (e: PointerEvent) => {
+    if (!isDraggingSplit) return;
+    updateSplitRatioFromClientX(e.clientX);
+  });
+  window.addEventListener("pointerup", () => {
+    if (!isDraggingSplit) return;
+    isDraggingSplit = false;
+    splitDividerEl.classList.remove("dragging");
+    mapAdapter.resize();
+  });
+  splitDividerEl.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (store.getState().layout.viewMode !== "live_split") return;
+    const step = e.key === "ArrowLeft" ? -0.02 : e.key === "ArrowRight" ? 0.02 : 0;
+    if (step === 0) return;
+    const width = workspaceShellEl.clientWidth || window.innerWidth || 1200;
+    const next = clampSplitRatio(store.getState().layout.splitRatio + step, width);
+    saveSplitRatioPreference(window.localStorage, next);
+    store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: next });
+  });
+
+  btnSplitReset.addEventListener("click", () => {
+    const width = workspaceShellEl.clientWidth || window.innerWidth || 1200;
+    const resetRatio = clampSplitRatio(DEFAULT_SPLIT_RATIO, width);
+    saveSplitRatioPreference(window.localStorage, resetRatio);
+    store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: resetRatio });
+  });
+
+  btnVideoFullscreen.addEventListener("click", () => {
+    store.dispatch({ type: "TOGGLE_VIDEO_FULLSCREEN" });
+  });
+
+  window.addEventListener("resize", () => {
+    const state = store.getState();
+    if (state.layout.viewMode === "live_split") {
+      const width = workspaceShellEl.clientWidth || window.innerWidth || 1200;
+      const clamped = clampSplitRatio(state.layout.splitRatio, width);
+      if (Math.abs(clamped - state.layout.splitRatio) > 0.001) {
+        store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: clamped });
+      }
+    }
+    if (state.layout.viewMode !== "live_video_fullscreen") {
+      mapAdapter.resize();
+    }
+  });
+
+  // 紧凑地图控制区（UI-23, UI-35, UI-36, UI-38）
+  btnMapOverview.addEventListener("click", () => {
+    mapMoreMenuOpen = false;
+    store.dispatch({ type: "MAP_SET_OVERVIEW" });
+    mapAdapter.applyOverviewCamera();
+  });
+
+  btnMapRecenter.addEventListener("click", () => {
+    mapMoreMenuOpen = false;
+    store.dispatch({ type: "MAP_RECENTER" });
+    const state = store.getState();
+    if (isNavigationActive(state) && lastVehicleGcj) {
+      applyFollowCameraIfNeeded(state.activeSession?.remainingDistanceM ?? null);
+    } else if (lastVehicleGcj) {
+      mapAdapter.setZoomAndCenter(16, [lastVehicleGcj.lon, lastVehicleGcj.lat]);
+    }
+  });
+
+  btnMapMore.addEventListener("click", () => {
+    mapMoreMenuOpen = !mapMoreMenuOpen;
+    renderFromState(store.getState());
+  });
+
+  btnMapPerspective.addEventListener("click", () => {
+    const current = store.getState().mapCamera.perspective;
+    const next = current === "3d" ? "2d" : "3d";
+    store.dispatch({ type: "MAP_SET_PERSPECTIVE", perspective: next });
+    const state = store.getState();
+    if (isNavigationActive(state) && state.mapCamera.viewportMode === "following" && lastVehicleGcj) {
+      applyFollowCameraIfNeeded(state.activeSession?.remainingDistanceM ?? null);
+    } else if (state.mapCamera.viewportMode !== "overview") {
+      mapAdapter.setPitch(next === "3d" ? 50 : 0);
+    }
+  });
+
+  btnMapZoomIn.addEventListener("click", () => {
+    store.dispatch({ type: "MAP_USER_INTERACTED" });
+    mapAdapter.zoomIn();
+  });
+
+  btnMapZoomOut.addEventListener("click", () => {
+    store.dispatch({ type: "MAP_USER_INTERACTED" });
+    mapAdapter.zoomOut();
+  });
+
   function initSpeechRecognition(): void {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -1431,6 +1644,13 @@ function bootstrapAmapPage(): void {
       statusEl.textContent = "正在联网加载底图与导航服务...";
       const AMap = await loadAmapSdk();
       mapAdapter.mount(AMap, "amap-container");
+
+      // UI-23: 用户拖拽或缩放地图后退出自动跟随，仅显式点击回正恢复
+      mapAdapter.onUserMapInteraction(() => {
+        if (store.getState().mapCamera.viewportMode !== "free_explore") {
+          store.dispatch({ type: "MAP_USER_INTERACTED" });
+        }
+      });
 
       // 地图点击拾取（导航前自动预览路线）
       mapAdapter.onMapClick((clickedLngLat) => {

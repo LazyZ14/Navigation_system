@@ -371,8 +371,7 @@ export function navigationReducer(state: AppState, action: Action): AppState {
         },
         layout: {
           ...state.layout,
-          // Phase 1A keeps single_map until Phase 2 split shell is wired
-          viewMode: "single_map",
+          viewMode: state.appMode === "live" ? "live_split" : "single_map",
           drawer: "collapsed",
           endConfirmOpen: false,
         },

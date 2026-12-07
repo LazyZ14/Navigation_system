@@ -48,6 +48,7 @@ export class AmapMapAdapter {
   private carMarker: any = null;
   private poiMarkers: any[] = [];
   private activeRoutePolyline: any = null;
+  private programmaticCameraDepth = 0;
 
   mount(AMap: any, containerId: string): void {
     this.AMap = AMap;
@@ -100,6 +101,101 @@ export class AmapMapAdapter {
     this.map.on("click", (e: any) => {
       handler([e.lnglat.getLng(), e.lnglat.getLat()]);
     });
+  }
+
+  onUserMapInteraction(handler: () => void): void {
+    if (!this.map) return;
+    const onInteract = () => {
+      if (this.programmaticCameraDepth === 0) {
+        handler();
+      }
+    };
+    this.map.on("dragstart", onInteract);
+    this.map.on("zoomstart", onInteract);
+  }
+
+  private runProgrammaticCamera(fn: () => void): void {
+    this.programmaticCameraDepth += 1;
+    try {
+      fn();
+    } finally {
+      this.programmaticCameraDepth = Math.max(0, this.programmaticCameraDepth - 1);
+    }
+  }
+
+  applyFollowCamera(
+    center: [number, number],
+    zoom: number,
+    pitchDeg: number,
+    rotationDeg: number,
+  ): void {
+    if (!this.map) return;
+    this.runProgrammaticCamera(() => {
+      if (typeof this.map.setZoomAndCenter === "function") {
+        this.map.setZoomAndCenter(zoom, center, false, 200);
+      } else if (typeof this.map.panTo === "function") {
+        this.map.panTo(center);
+      }
+      if (typeof this.map.setPitch === "function") {
+        this.map.setPitch(pitchDeg, false, 200);
+      }
+      if (typeof this.map.setRotation === "function") {
+        this.map.setRotation(rotationDeg, false, 200);
+      }
+    });
+  }
+
+  applyOverviewCamera(): void {
+    if (!this.map) return;
+    this.runProgrammaticCamera(() => {
+      if (typeof this.map.setPitch === "function") {
+        this.map.setPitch(0, false, 200);
+      }
+      if (typeof this.map.setRotation === "function") {
+        this.map.setRotation(0, false, 200);
+      }
+      if (typeof this.map.setFitView === "function") {
+        const overlays = [this.activeRoutePolyline, this.originMarker, this.destMarker, this.carMarker].filter(Boolean);
+        if (overlays.length > 0) {
+          this.map.setFitView(overlays);
+        } else {
+          this.map.setFitView();
+        }
+      }
+    });
+  }
+
+  setPitch(pitchDeg: number): void {
+    if (!this.map) return;
+    this.runProgrammaticCamera(() => {
+      if (typeof this.map.setPitch === "function") {
+        this.map.setPitch(pitchDeg, false, 200);
+      }
+    });
+  }
+
+  zoomIn(): void {
+    if (!this.map) return;
+    this.runProgrammaticCamera(() => {
+      if (typeof this.map.zoomIn === "function") {
+        this.map.zoomIn();
+      }
+    });
+  }
+
+  zoomOut(): void {
+    if (!this.map) return;
+    this.runProgrammaticCamera(() => {
+      if (typeof this.map.zoomOut === "function") {
+        this.map.zoomOut();
+      }
+    });
+  }
+
+  resize(): void {
+    if (this.map && typeof this.map.resize === "function") {
+      this.map.resize();
+    }
   }
 
   getCenterTuple(): [number, number] | null {
