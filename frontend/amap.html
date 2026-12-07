@@ -3,169 +3,325 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>智能车载导航系统 - 高德导航</title>
+    <title>智能车载导航系统</title>
   </head>
   <body>
     <main id="app">
-      <!-- 高德地图挂载容器 -->
-      <div id="amap-container"></div>
+      <!-- 主工作区容器：Phase 1B 为单地图，保留槽位供 Phase 2 接入分屏右栏 -->
+      <div id="workspace-shell" class="workspace-shell single-map">
+        <section id="map-pane" class="map-pane">
+          <!-- 高德地图挂载容器 -->
+          <div id="amap-container"></div>
 
-      <!-- 右上角导航链接 -->
-      <nav id="top-nav">
-        <button id="btn-config-key" class="nav-link" type="button">⚙️ Key 配置</button>
-      </nav>
+          <!-- 固定顶部转向提示条（UI-48：独立于抽屉展开/收起，实车与 Demo 共用） -->
+          <div id="top-turn-bar" class="top-turn-bar" role="status" aria-live="polite" style="display: none;">
+            <div id="top-turn-primary" class="top-turn-primary"></div>
+            <div id="top-turn-secondary" class="top-turn-secondary"></div>
+          </div>
 
-      <!-- 左侧交互控制面板 -->
-      <aside id="control-panel">
-        <header class="panel-header">
-          <h1 class="panel-title">
-            <span>智能车载导航系统</span>
-            <span class="badge-amap">高德导航</span>
-          </h1>
-        </header>
+          <!-- 右上角工具入口 -->
+          <nav id="top-nav">
+            <button id="btn-config-key" class="nav-link" type="button">⚙️ Key 配置</button>
+          </nav>
 
-        <!-- 双模式切换栏：实车实时导航 vs 手动演示 Demo -->
-        <div class="mode-switch-bar" role="tablist" aria-label="导航工作模式">
-          <button id="btn-mode-live" class="mode-btn" type="button" data-mode="live">
-            📡 实车实时导航
+          <!-- 抽屉收起后的左边缘重开手柄（UI-12） -->
+          <button
+            id="btn-drawer-reopen"
+            class="drawer-reopen-handle"
+            type="button"
+            aria-label="展开导航控制卡"
+            style="display: none;"
+          >
+            ☰ 导航
           </button>
-          <button id="btn-mode-demo" class="mode-btn active" type="button" data-mode="demo">
-            🧪 手动演示 Demo
-          </button>
+
+          <!-- 左侧固定宽度浮层控制卡（UI-10, UI-12, UI-56~59：不挤压地图） -->
+          <aside id="control-panel" class="control-drawer" aria-label="导航控制卡">
+            <!-- 固定顶栏 -->
+            <header class="panel-header">
+              <div class="panel-header-row">
+                <h1 class="panel-title">智能车载导航系统</h1>
+                <button
+                  id="btn-drawer-collapse"
+                  class="btn-collapse"
+                  type="button"
+                  title="收起面板"
+                  aria-label="收起导航控制卡"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <!-- 双模式切换栏：实车实时导航 vs 手动演示 Demo（UI-04, UI-44 导航中锁定） -->
+              <div class="mode-switch-bar" role="tablist" aria-label="导航工作模式">
+                <button id="btn-mode-live" class="mode-btn" type="button" data-mode="live">
+                  📡 实车实时导航
+                </button>
+                <button id="btn-mode-demo" class="mode-btn active" type="button" data-mode="demo">
+                  🧪 手动演示 Demo
+                </button>
+              </div>
+            </header>
+
+            <!-- 独立垂直滚动中间区域（UI-59） -->
+            <div class="panel-body">
+              <!-- ==================== 导航前：搜索与路线预览视图 ==================== -->
+              <div id="panel-pre-nav">
+                <!-- 运行状态 -->
+                <section class="section-box">
+                  <div class="section-title">运行状态</div>
+                  <div id="amap-status" class="status-text">正在加载底图与导航服务...</div>
+                </section>
+
+                <!-- 自身定位模块（按模式切换） -->
+                <section class="section-box">
+                  <div class="section-title">定位状态</div>
+
+                  <!-- Demo 模式：浏览器单次定位与预设测试点 -->
+                  <div id="demo-locate-box">
+                    <button id="btn-locate" class="btn btn-secondary" type="button">
+                      📍 获取当前浏览器位置
+                    </button>
+                    <button id="btn-use-preset" class="btn btn-secondary" type="button">
+                      🎯 填充珠海测试点 (金鼎 -> 日月贝)
+                    </button>
+                    <div id="location-info" class="status-text coord-display">
+                      等待定位或在地图上点击选择起点...
+                    </div>
+                  </div>
+
+                  <!-- Live 模式：iPhone USB / GNSS 实时遥测 -->
+                  <div id="live-telemetry-box" style="display: none;">
+                    <div id="live-signal-badge" class="live-badge offline">
+                      ⏳ 等待手机/GNSS 实时定位信号...
+                    </div>
+                    <div class="telemetry-grid">
+                      <div class="telemetry-item">
+                        <span class="telemetry-label">车速</span>
+                        <span id="live-metric-speed" class="telemetry-value">-- km/h</span>
+                      </div>
+                      <div class="telemetry-item">
+                        <span class="telemetry-label">航向</span>
+                        <span id="live-metric-heading" class="telemetry-value">--°</span>
+                      </div>
+                      <div class="telemetry-item">
+                        <span class="telemetry-label">精度</span>
+                        <span id="live-metric-accuracy" class="telemetry-value">±-- m</span>
+                      </div>
+                      <div class="telemetry-item">
+                        <span class="telemetry-label">链路延迟</span>
+                        <span id="live-metric-delay" class="telemetry-value">-- ms</span>
+                      </div>
+                    </div>
+                    <div id="live-coords" class="status-text coord-display">
+                      请开启手机 GpsSender（USB 172.20.10.x:8000）上报定位
+                    </div>
+                  </div>
+                </section>
+
+                <!-- 目的地输入模块：文字 / 语音可切换输入模式（UI-06, UI-07 已移除快捷分类按钮） -->
+                <section class="section-box">
+                  <div class="section-header-row">
+                    <div class="section-title" style="margin-bottom: 0;">目的地检索</div>
+                    <div class="input-mode-toggle" role="group" aria-label="输入方式切换">
+                      <button id="btn-input-mode-text" class="input-mode-btn active" type="button">
+                        文字
+                      </button>
+                      <button id="btn-input-mode-voice" class="input-mode-btn" type="button">
+                        语音
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- 文字输入模式 -->
+                  <div id="text-input-wrap" class="search-bar-wrap" style="margin-top: 8px;">
+                    <input
+                      id="input-poi-keyword"
+                      class="search-input"
+                      type="text"
+                      placeholder="输入目的地或模糊需求（如：咖啡馆 / 珠海大剧院）"
+                    />
+                    <button id="btn-text-search" class="btn-icon" type="button" title="搜索目的地">
+                      🔍
+                    </button>
+                  </div>
+
+                  <!-- 语音输入模式 -->
+                  <div id="voice-input-wrap" class="voice-input-wrap" style="display: none; margin-top: 8px;">
+                    <button id="btn-voice-search" class="btn btn-secondary" type="button">
+                      🎤 点击开始语音输入目的地
+                    </button>
+                  </div>
+
+                  <!-- AI 智能意图理解气泡 -->
+                  <div id="ai-agent-bubble" class="ai-agent-bubble">
+                    <div id="ai-agent-tag" class="ai-agent-tag">🤖 意图理解</div>
+                    <div id="ai-agent-text"></div>
+                  </div>
+
+                  <!-- POI 结果列表 -->
+                  <div id="poi-results-container" class="poi-results-container" style="display: none;"></div>
+                </section>
+
+                <!-- 路线预览与备选路线（UI-21, UI-22） -->
+                <section class="section-box">
+                  <div class="section-title">路线预览</div>
+                  <div id="route-mode-tip" class="hint-text">
+                    提示：选择目的地或在地图点击选点后将自动预览驾车路线。
+                  </div>
+                  <div id="points-status" class="status-text coord-display">
+                    起点: 未选择<br />终点: 未选择
+                  </div>
+
+                  <div id="route-result-box" style="display: none;">
+                    <div class="route-summary">
+                      <div id="route-distance-time" class="summary-metric">-</div>
+                      <div id="route-extra-info" class="summary-desc">-</div>
+                    </div>
+
+                    <!-- 可展开备选路线（UI-22） -->
+                    <div id="route-alternatives-wrap" class="route-alternatives-wrap" style="display: none;">
+                      <button
+                        id="btn-toggle-alternatives"
+                        class="btn-link-toggle"
+                        type="button"
+                        aria-expanded="false"
+                      >
+                        展开更多路线方案
+                      </button>
+                      <div id="route-alternatives-list" class="route-alternatives-list" style="display: none;"></div>
+                    </div>
+
+                    <div class="section-title" style="margin-top: 10px;">导航指引步骤</div>
+                    <ol id="route-steps" class="steps-list"></ol>
+                  </div>
+                </section>
+              </div>
+
+              <!-- ==================== 导航中：控制卡视图（UI-19） ==================== -->
+              <div id="panel-active-nav" style="display: none;">
+                <section class="section-box">
+                  <div class="section-title">当前导航目的地</div>
+                  <div id="active-dest-name" class="active-dest-name">-</div>
+                  <div id="active-nav-metrics" class="route-summary">
+                    <div id="active-remaining" class="summary-metric">--</div>
+                    <div id="active-eta" class="summary-desc">--</div>
+                  </div>
+                  <div id="active-arrival-notice" class="arrival-banner" style="display: none;">
+                    🎉 已到达目的地附近，导航仍保持运行直至您手动结束。
+                  </div>
+                </section>
+
+                <!-- 导航语音播报开关（UI-41, UI-42：首次默认关闭，本地持久化） -->
+                <section class="section-box">
+                  <div class="setting-row">
+                    <div>
+                      <div class="setting-label">导航语音播报</div>
+                      <div class="hint-text" style="margin: 0;">仅控制转向语音提示，独立于语音搜索</div>
+                    </div>
+                    <label class="switch">
+                      <input id="toggle-voice-guidance" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </section>
+
+                <!-- 导航中快捷操作 -->
+                <section class="section-box">
+                  <button id="btn-change-destination" class="btn btn-secondary" type="button">
+                    🔄 更换目的地
+                  </button>
+                </section>
+              </div>
+
+              <!-- ==================== 分段更换目的地视图（UI-20） ==================== -->
+              <div id="panel-staged-change" style="display: none;">
+                <section class="section-box">
+                  <div class="section-title">更换目的地（原导航继续运行）</div>
+                  <div class="hint-text">
+                    当前路线不受影响；确认新路线后才会原子切换目标。
+                  </div>
+                  <div class="search-bar-wrap" style="margin-top: 8px;">
+                    <input
+                      id="input-staged-keyword"
+                      class="search-input"
+                      type="text"
+                      placeholder="输入新的目的地..."
+                    />
+                    <button id="btn-staged-search" class="btn-icon" type="button" title="搜索新目的地">
+                      🔍
+                    </button>
+                  </div>
+                  <div id="staged-poi-results" class="poi-results-container" style="display: none;"></div>
+                  <div id="staged-route-preview" class="route-summary" style="display: none;">
+                    <div id="staged-dest-title" class="summary-desc" style="font-weight: 700;">-</div>
+                    <div id="staged-route-metrics" class="summary-metric" style="font-size: 15px;">-</div>
+                  </div>
+                  <div id="staged-error" class="status-text" style="display: none; color: #dc2626;"></div>
+                </section>
+              </div>
+            </div>
+
+            <!-- 固定底部主操作区（UI-59） -->
+            <footer class="panel-footer">
+              <!-- 导航前：开始导航（UI-05, UI-49） -->
+              <div id="footer-pre-nav">
+                <div id="start-nav-reason" class="start-gate-reason"></div>
+                <button id="btn-start-navigation" class="btn btn-primary" type="button" disabled>
+                  开始导航
+                </button>
+              </div>
+
+              <!-- 导航中：结束导航（UI-31 二次确认） -->
+              <div id="footer-active-nav" style="display: none;">
+                <button id="btn-end-navigation" class="btn btn-danger" type="button">
+                  结束导航
+                </button>
+              </div>
+
+              <!-- 分段换目的地：取消 / 确认切换（UI-20） -->
+              <div id="footer-staged-change" class="footer-dual-actions" style="display: none;">
+                <button id="btn-cancel-staged" class="btn btn-secondary" type="button">取消</button>
+                <button id="btn-commit-staged" class="btn btn-primary" type="button" disabled>
+                  确认切换
+                </button>
+              </div>
+            </footer>
+          </aside>
+
+          <!-- Demo 底部极简播放控制条（UI-45, UI-46：仅 Demo 导航中显示） -->
+          <div id="demo-playback-bar" class="demo-playback-bar" style="display: none;">
+            <span id="demo-playback-status" class="demo-playback-status">演示中</span>
+            <button id="btn-demo-pause-resume" class="btn-playback" type="button">⏸ 暂停</button>
+            <button id="btn-demo-restart" class="btn-playback" type="button">↺ 重新开始</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- 结束导航二次确认弹窗（UI-31：取消或 Escape 无副作用返回） -->
+      <div id="end-confirm-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="end-confirm-title">
+        <div class="modal-content">
+          <h3 id="end-confirm-title" style="margin-top: 0; font-size: 16px;">确认结束当前导航？</h3>
+          <p style="font-size: 13px; color: #475569; margin: 8px 0 16px;">
+            结束后将停止当前导航并清空路线，返回目的地搜索界面。
+          </p>
+          <div style="display: flex; gap: 8px; justify-content: flex-end;">
+            <button id="btn-cancel-end" class="btn btn-secondary" type="button" style="width: auto;">
+              继续导航
+            </button>
+            <button id="btn-confirm-end" class="btn btn-danger" type="button" style="width: auto;">
+              确认结束
+            </button>
+          </div>
         </div>
-
-        <!-- 地图与状态提示 -->
-        <section class="section-box">
-          <div class="section-title">运行状态</div>
-          <div id="amap-status" class="status-text">正在加载底图与导航服务...</div>
-        </section>
-
-        <!-- 自身定位模块（按模式切换） -->
-        <section class="section-box">
-          <div class="section-title">自身实时定位 (Positioning)</div>
-
-          <!-- Demo 模式：浏览器单次定位 -->
-          <div id="demo-locate-box">
-            <button id="btn-locate" class="btn btn-secondary" type="button">
-              📍 获取当前浏览器实时定位
-            </button>
-            <div id="location-info" class="status-text coord-display">
-              等待定位...
-            </div>
-          </div>
-
-          <!-- Live 模式：iPhone USB / GNSS 实时遥测 -->
-          <div id="live-telemetry-box" style="display: none;">
-            <div id="live-signal-badge" class="live-badge offline">
-              ⏳ 等待手机/GNSS 实时定位信号...
-            </div>
-            <div class="telemetry-grid">
-              <div class="telemetry-item">
-                <span class="telemetry-label">车速</span>
-                <span id="live-metric-speed" class="telemetry-value">-- km/h</span>
-              </div>
-              <div class="telemetry-item">
-                <span class="telemetry-label">航向</span>
-                <span id="live-metric-heading" class="telemetry-value">--°</span>
-              </div>
-              <div class="telemetry-item">
-                <span class="telemetry-label">精度</span>
-                <span id="live-metric-accuracy" class="telemetry-value">±-- m</span>
-              </div>
-              <div class="telemetry-item">
-                <span class="telemetry-label">链路延迟</span>
-                <span id="live-metric-delay" class="telemetry-value">-- ms</span>
-              </div>
-            </div>
-            <div id="live-coords" class="status-text coord-display">
-              请开启手机 GpsSender（USB 172.20.10.x:8000）上报定位
-            </div>
-            <div id="live-turn-banner" class="live-turn-banner" style="display: none;">
-              <div id="live-turn-current" class="live-turn-current">-</div>
-              <div id="live-turn-next" class="live-turn-next"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 智能找地点 / POI 推荐模块 (语音/文字) -->
-        <section class="section-box">
-          <div class="section-title">智能找地点 / POI 推荐 (语音/文字)</div>
-          <div class="search-bar-wrap">
-            <input
-              id="input-poi-keyword"
-              class="search-input"
-              type="text"
-              placeholder="打字或语音输入：咖啡 / 充电桩..."
-            />
-            <button id="btn-voice-search" class="btn-icon" type="button" title="点击开始语音识别">
-              🎤
-            </button>
-            <button id="btn-text-search" class="btn-icon" type="button" title="搜索周边地点">
-              🔍
-            </button>
-          </div>
-
-          <!-- 快捷类别标签 -->
-          <div class="quick-tags">
-            <span class="tag-pill" data-keyword="咖啡馆">☕ 咖啡馆</span>
-            <span class="tag-pill" data-keyword="充电桩">⚡ 充电桩</span>
-            <span class="tag-pill" data-keyword="加油站">⛽ 加油站</span>
-            <span class="tag-pill" data-keyword="停车场">🅿️ 停车场</span>
-            <span class="tag-pill" data-keyword="美食快餐">🍜 美食</span>
-            <span class="tag-pill" data-keyword="便利店">🏪 便利店</span>
-          </div>
-
-          <div id="poi-search-tip" style="font-size: 11px; color: #64748b; margin-bottom: 4px;">
-            提示：支持口语模糊需求（如“我饿了”、“想买咖啡提神”、“车快没电了”），系统将智能识别意图。
-          </div>
-
-          <!-- AI 智能意图理解气泡 -->
-          <div id="ai-agent-bubble" class="ai-agent-bubble">
-            <div id="ai-agent-tag" class="ai-agent-tag">🤖 AI 意图理解</div>
-            <div id="ai-agent-text"></div>
-          </div>
-
-          <!-- POI 结果列表 -->
-          <div id="poi-results-container" class="poi-results-container" style="display: none;"></div>
-        </section>
-
-        <!-- 路线规划模块 -->
-        <section class="section-box">
-          <div class="section-title">驾车路线规划 (Driving)</div>
-          <div id="route-mode-tip" style="font-size: 12px; color: #64748b; margin-bottom: 6px;">
-            提示：可以直接在地图上点击设置起点与终点。
-          </div>
-          <div id="points-status" class="status-text coord-display">
-            起点: 未选择<br />终点: 未选择
-          </div>
-          <button id="btn-use-preset" class="btn btn-secondary" type="button">
-            🎯 填充珠海测试点 (金鼎 -> 日月贝)
-          </button>
-          <button id="btn-plan-route" class="btn btn-primary" type="button" disabled>
-            🚗 调用高德规划驾车路线
-          </button>
-
-          <!-- 路线规划结果 -->
-          <div id="route-result-box" style="display: none;">
-            <div class="route-summary">
-              <div id="route-distance-time" class="summary-metric">-</div>
-              <div id="route-extra-info" class="summary-desc">-</div>
-            </div>
-            <button id="btn-start-cruise" class="btn btn-success" type="button" style="margin-top: 8px;">
-              ▶ 模拟小车沿路巡航
-            </button>
-            <div class="section-title" style="margin-top: 10px;">导航指引步骤</div>
-            <ol id="route-steps" class="steps-list"></ol>
-          </div>
-        </section>
-      </aside>
+      </div>
 
       <!-- Key 配置模态弹窗 -->
       <div id="key-modal" class="modal-overlay">
         <div class="modal-content">
-          <h3 style="margin-top: 0; font-size: 16px;">高德 API Key 与安全密钥配置</h3>
+          <h3 style="margin-top: 0; font-size: 16px;">地图 API Key 与安全密钥配置</h3>
           <p style="font-size: 12px; color: #64748b;">
-            已默认预置你提供的 Web 端 Key 与安全密钥。如需更换，可在下方修改并保存。
+            已默认读取本地环境变量配置。如需临时更换，可在下方修改并保存。
           </p>
           <div class="form-group">
             <label class="form-label" for="input-amap-key">Web 端 (JS API) Key</label>

@@ -8,6 +8,7 @@ import {
 } from "./amap-route-matcher";
 
 export type AmapAppMode = "demo" | "live";
+export type GpsHealthLevel = "normal" | "low_accuracy" | "unavailable";
 
 export interface LiveGpsFixPayload {
   device_id: string;
@@ -26,6 +27,7 @@ export interface LiveNavSnapshot {
   mode: AmapAppMode;
   online: boolean;
   weakSignal: boolean;
+  gpsHealth: GpsHealthLevel;
   statusText: string;
   rawWgs84: { lat: number; lon: number } | null;
   displayPositionGcj: GcjPoint | null;
@@ -44,12 +46,30 @@ export interface AmapLiveControllerCallbacks {
   requestRecalculateRoute: (originGcj: GcjPoint) => Promise<IndexedAmapRoute | null>;
 }
 
-const HEARTBEAT_TIMEOUT_MS = 10_000;
-const MAX_ACCEPTABLE_ACCURACY_M = 100;
-const MAX_RECALC_ACCURACY_M = 50;
+export const GPS_HEARTBEAT_TIMEOUT_MS = 10_000;
+export const GPS_NORMAL_MAX_ACCURACY_M = 50;
+export const GPS_LOW_ACCURACY_MAX_M = 100;
+
+const HEARTBEAT_TIMEOUT_MS = GPS_HEARTBEAT_TIMEOUT_MS;
+const MAX_ACCEPTABLE_ACCURACY_M = GPS_LOW_ACCURACY_MAX_M;
+const MAX_RECALC_ACCURACY_M = GPS_NORMAL_MAX_ACCURACY_M;
 const OFF_ROUTE_DISTANCE_M = 50;
 const OFF_ROUTE_STRIKES = 3;
 const RECALC_COOLDOWN_MS = 10_000;
+
+export function evaluateGpsHealth(
+  online: boolean,
+  accuracyM: number | null,
+  weakSignal: boolean,
+): GpsHealthLevel {
+  if (!online || weakSignal || accuracyM === null || !Number.isFinite(accuracyM) || accuracyM > MAX_ACCEPTABLE_ACCURACY_M) {
+    return "unavailable";
+  }
+  if (accuracyM > MAX_RECALC_ACCURACY_M) {
+    return "low_accuracy";
+  }
+  return "normal";
+}
 
 export class AmapLiveController {
   private readonly callbacks: AmapLiveControllerCallbacks;
@@ -93,6 +113,7 @@ export class AmapLiveController {
       mode: this.mode,
       online: this.online,
       weakSignal: this.weakSignal,
+      gpsHealth: evaluateGpsHealth(this.online, this.accuracyM, this.weakSignal),
       statusText: this.statusText,
       rawWgs84: this.rawWgs84 ? { ...this.rawWgs84 } : null,
       displayPositionGcj: this.displayPositionGcj ? { ...this.displayPositionGcj } : null,

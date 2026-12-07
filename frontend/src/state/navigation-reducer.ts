@@ -1,0 +1,861 @@
+import type {
+  Action,
+  AppMode,
+  AppState,
+  DemoPlaybackSlice,
+  RoutePreviewSlice,
+  SearchSlice,
+  StagedChangeSlice,
+  VisionEventFence,
+} from "./navigation-types";
+
+const DEFAULT_SPLIT_RATIO = 0.4;
+
+function createEmptySearch(inputMode: "text" | "voice" = "text", requestToken = 0): SearchSlice {
+  return {
+    inputMode,
+    query: "",
+    status: "idle",
+    results: [],
+    error: null,
+    requestToken,
+  };
+}
+
+function createEmptyRoutePreview(requestToken = 0): RoutePreviewSlice {
+  return {
+    originWgs84: null,
+    destination: null,
+    alternatives: [],
+    selectedIndex: 0,
+    status: "idle",
+    error: null,
+    requestToken,
+  };
+}
+
+function createEmptyStagedChange(requestToken = 0): StagedChangeSlice {
+  return {
+    active: false,
+    query: "",
+    results: [],
+    draftDestination: null,
+    draftRoutes: [],
+    selectedIndex: 0,
+    status: "idle",
+    error: null,
+    requestToken,
+  };
+}
+
+function createEmptyDemoPlayback(): DemoPlaybackSlice {
+  return {
+    status: "idle",
+    stepIndex: 0,
+    distanceAlongM: 0,
+    currentPositionWgs84: null,
+    headingDeg: null,
+  };
+}
+
+export interface InitialAppStateOptions {
+  appMode?: AppMode;
+  voiceGuidanceEnabled?: boolean;
+  splitRatio?: number;
+}
+
+export function createInitialAppState(options: InitialAppStateOptions = {}): AppState {
+  const splitRatio =
+    typeof options.splitRatio === "number" && Number.isFinite(options.splitRatio)
+      ? Math.min(0.8, Math.max(0.2, options.splitRatio))
+      : DEFAULT_SPLIT_RATIO;
+
+  return {
+    appMode: options.appMode ?? "demo",
+    lifecycle: "idle",
+    search: createEmptySearch(),
+    routePreview: createEmptyRoutePreview(),
+    stagedChange: createEmptyStagedChange(),
+    activeSession: null,
+    demoPlayback: createEmptyDemoPlayback(),
+    mapCamera: {
+      viewportMode: "following",
+      perspective: "3d",
+    },
+    layout: {
+      viewMode: "single_map",
+      splitRatio,
+      drawer: "expanded",
+      endConfirmOpen: false,
+    },
+    gpsHealth: {
+      level: "unavailable",
+      accuracyM: null,
+      ageMs: null,
+      backendConnected: false,
+      lastCredibleWgs84: null,
+      lastCredibleHeadingDeg: null,
+    },
+    camera: {
+      state: "off",
+      error: null,
+    },
+    ocr: {
+      control: "auto",
+      visionState: "idle",
+      firstLockNotifiedRevision: null,
+    },
+    voiceGuidance: {
+      enabled: options.voiceGuidanceEnabled ?? false,
+    },
+  };
+}
+
+export function isNavigationActive(state: AppState): boolean {
+  return (
+    state.lifecycle === "starting" ||
+    state.lifecycle === "navigating" ||
+    state.lifecycle === "arrived_nearby" ||
+    state.lifecycle === "ending"
+  );
+}
+
+export function canSwitchAppMode(state: AppState): boolean {
+  return !isNavigationActive(state);
+}
+
+export function canStartNavigation(state: AppState): { allowed: boolean; reason: string | null } {
+  const selectedRoute = state.routePreview.alternatives[state.routePreview.selectedIndex];
+  if (
+    state.routePreview.status !== "ready" ||
+    !state.routePreview.destination ||
+    !selectedRoute
+  ) {
+    return { allowed: false, reason: "请先选择目的地并完成有效路线规划" };
+  }
+
+  if (state.appMode === "live" && state.gpsHealth.level !== "normal") {
+    return {
+      allowed: false,
+      reason:
+        state.gpsHealth.level === "low_accuracy"
+          ? "当前 GPS 精度偏低，请等待信号稳定后再开始导航"
+          : "当前无可用实时 GPS 定位，请等待定位在线后再开始导航",
+    };
+  }
+
+  return { allowed: true, reason: null };
+}
+
+export function shouldRenderVisionBbox(state: AppState, event: VisionEventFence): boolean {
+  if (state.appMode !== "live") return false;
+  if (!state.activeSession) return false;
+  if (state.ocr.control === "off") return false;
+  if (event.sessionId !== state.activeSession.sessionId) return false;
+  if (event.targetRevision !== state.activeSession.targetRevision) return false;
+  return event.visionState === "locked" && event.frameAvailable;
+}
+
+export function navigationReducer(state: AppState, action: Action): AppState {
+  switch (action.type) {
+    case "SET_APP_MODE": {
+      if (!canSwitchAppMode(state) || action.mode === state.appMode) {
+        return state;
+      }
+      return {
+        ...state,
+        appMode: action.mode,
+        lifecycle: "idle",
+        search: createEmptySearch(state.search.inputMode, state.search.requestToken + 1),
+        routePreview: createEmptyRoutePreview(state.routePreview.requestToken + 1),
+        stagedChange: createEmptyStagedChange(state.stagedChange.requestToken + 1),
+        activeSession: null,
+        demoPlayback: createEmptyDemoPlayback(),
+        layout: {
+          ...state.layout,
+          viewMode: "single_map",
+          drawer: "expanded",
+          endConfirmOpen: false,
+        },
+        gpsHealth:
+          action.mode === "demo"
+            ? {
+                level: "unavailable",
+                accuracyM: null,
+                ageMs: null,
+                backendConnected: false,
+                lastCredibleWgs84: null,
+                lastCredibleHeadingDeg: null,
+              }
+            : state.gpsHealth,
+        camera: { state: "off", error: null },
+        ocr: { control: "auto", visionState: "idle", firstLockNotifiedRevision: null },
+      };
+    }
+
+    case "SET_SEARCH_INPUT_MODE":
+      return {
+        ...state,
+        search: { ...state.search, inputMode: action.inputMode },
+      };
+
+    case "SEARCH_STARTED":
+      return {
+        ...state,
+        lifecycle: isNavigationActive(state) ? state.lifecycle : "searching",
+        search: {
+          ...state.search,
+          query: action.query,
+          status: "loading",
+          error: null,
+          requestToken: action.requestToken,
+        },
+      };
+
+    case "SEARCH_RESOLVED": {
+      if (action.requestToken !== state.search.requestToken) {
+        return state;
+      }
+      return {
+        ...state,
+        search: {
+          ...state.search,
+          status: "ready",
+          results: action.results,
+          error: null,
+        },
+      };
+    }
+
+    case "SEARCH_FAILED": {
+      if (action.requestToken !== state.search.requestToken) {
+        return state;
+      }
+      return {
+        ...state,
+        search: {
+          ...state.search,
+          status: "error",
+          results: [],
+          error: action.error,
+        },
+      };
+    }
+
+    case "CLEAR_SEARCH":
+      return {
+        ...state,
+        lifecycle: isNavigationActive(state) ? state.lifecycle : "idle",
+        search: createEmptySearch(state.search.inputMode, state.search.requestToken + 1),
+      };
+
+    case "CLEAR_ROUTE_PREVIEW":
+      return { ...state, lifecycle: "idle", routePreview: createEmptyRoutePreview(state.routePreview.requestToken + 1) };
+
+    case "SELECT_PREVIEW_ORIGIN":
+      return {
+        ...state,
+        routePreview: {
+          ...state.routePreview,
+          originWgs84: action.originWgs84,
+        },
+      };
+
+    case "ROUTE_PREVIEW_STARTED":
+      return {
+        ...state,
+        lifecycle: isNavigationActive(state) ? state.lifecycle : "preview",
+        routePreview: {
+          originWgs84: action.originWgs84,
+          destination: action.destination,
+          alternatives: [],
+          selectedIndex: 0,
+          status: "planning",
+          error: null,
+          requestToken: action.requestToken,
+        },
+      };
+
+    case "ROUTE_PREVIEW_RESOLVED": {
+      if (action.requestToken !== state.routePreview.requestToken) {
+        return state;
+      }
+      if (action.alternatives.length === 0) {
+        return {
+          ...state,
+          routePreview: {
+            ...state.routePreview,
+            alternatives: [],
+            selectedIndex: 0,
+            status: "error",
+            error: "当前位置无可达驾车路线",
+          },
+        };
+      }
+      return {
+        ...state,
+        lifecycle: isNavigationActive(state) ? state.lifecycle : "preview",
+        routePreview: {
+          ...state.routePreview,
+          alternatives: action.alternatives,
+          selectedIndex: 0,
+          status: "ready",
+          error: null,
+        },
+      };
+    }
+
+    case "ROUTE_PREVIEW_FAILED": {
+      if (action.requestToken !== state.routePreview.requestToken) {
+        return state;
+      }
+      return {
+        ...state,
+        routePreview: {
+          ...state.routePreview,
+          alternatives: [],
+          selectedIndex: 0,
+          status: "error",
+          error: action.error,
+        },
+      };
+    }
+
+    case "SELECT_ROUTE_ALTERNATIVE": {
+      if (action.index < 0 || action.index >= state.routePreview.alternatives.length) {
+        return state;
+      }
+      return {
+        ...state,
+        routePreview: {
+          ...state.routePreview,
+          selectedIndex: action.index,
+        },
+      };
+    }
+
+    case "START_NAVIGATION": {
+      const check = canStartNavigation(state);
+      if (!check.allowed || !state.routePreview.destination) {
+        return state;
+      }
+      const chosen = state.routePreview.alternatives[state.routePreview.selectedIndex];
+      return {
+        ...state,
+        lifecycle: "navigating",
+        activeSession: {
+          sessionId: action.sessionId,
+          targetRevision: 1,
+          destination: state.routePreview.destination,
+          routeId: chosen.routeId,
+          remainingDistanceM: chosen.distanceM,
+          etaSeconds: chosen.durationS,
+          maneuver: null,
+          arrivedNoticeVisible: false,
+          rerouting: false,
+          rerouteError: null,
+        },
+        demoPlayback:
+          state.appMode === "demo"
+            ? {
+                status: "playing",
+                stepIndex: 0,
+                distanceAlongM: 0,
+                currentPositionWgs84: state.routePreview.originWgs84,
+                headingDeg: null,
+              }
+            : createEmptyDemoPlayback(),
+        mapCamera: {
+          viewportMode: "following",
+          perspective: "3d",
+        },
+        layout: {
+          ...state.layout,
+          // Phase 1A keeps single_map until Phase 2 split shell is wired
+          viewMode: "single_map",
+          drawer: "collapsed",
+          endConfirmOpen: false,
+        },
+        ocr: {
+          control: "auto",
+          visionState: "idle",
+          firstLockNotifiedRevision: null,
+        },
+      };
+    }
+
+    case "NAVIGATION_PROGRESS_UPDATED": {
+      if (!state.activeSession) return state;
+      return {
+        ...state,
+        activeSession: {
+          ...state.activeSession,
+          remainingDistanceM: action.remainingDistanceM,
+          etaSeconds: action.etaSeconds,
+          maneuver: action.maneuver,
+        },
+      };
+    }
+
+    case "NAVIGATION_REROUTE_STARTED": {
+      if (!state.activeSession) return state;
+      return {
+        ...state,
+        activeSession: {
+          ...state.activeSession,
+          rerouting: true,
+          rerouteError: null,
+        },
+      };
+    }
+
+    case "NAVIGATION_REROUTE_RESOLVED": {
+      if (!state.activeSession) return state;
+      return {
+        ...state,
+        activeSession: {
+          ...state.activeSession,
+          routeId: action.routeId,
+          rerouting: false,
+          rerouteError: null,
+        },
+      };
+    }
+
+    case "NAVIGATION_REROUTE_FAILED": {
+      if (!state.activeSession) return state;
+      return {
+        ...state,
+        activeSession: {
+          ...state.activeSession,
+          rerouting: false,
+          rerouteError: action.error,
+        },
+      };
+    }
+
+    case "NAVIGATION_ARRIVED": {
+      if (!state.activeSession || state.lifecycle !== "navigating") {
+        return state;
+      }
+      return {
+        ...state,
+        lifecycle: "arrived_nearby",
+        activeSession: {
+          ...state.activeSession,
+          remainingDistanceM: 0,
+          etaSeconds: 0,
+          arrivedNoticeVisible: true,
+        },
+      };
+    }
+
+    case "OPEN_END_CONFIRM": {
+      if (!isNavigationActive(state)) return state;
+      return {
+        ...state,
+        layout: {
+          ...state.layout,
+          endConfirmOpen: true,
+        },
+      };
+    }
+
+    case "CANCEL_END_CONFIRM":
+      return {
+        ...state,
+        layout: {
+          ...state.layout,
+          endConfirmOpen: false,
+        },
+      };
+
+    case "CONFIRM_END_NAVIGATION":
+      return {
+        ...state,
+        lifecycle: "idle",
+        routePreview: createEmptyRoutePreview(state.routePreview.requestToken + 1),
+        stagedChange: createEmptyStagedChange(state.stagedChange.requestToken + 1),
+        activeSession: null,
+        demoPlayback: createEmptyDemoPlayback(),
+        mapCamera: {
+          viewportMode: "following",
+          perspective: "3d",
+        },
+        layout: {
+          ...state.layout,
+          viewMode: "single_map",
+          drawer: "expanded",
+          endConfirmOpen: false,
+        },
+        camera: { state: "off", error: null },
+        ocr: {
+          control: "auto",
+          visionState: "idle",
+          firstLockNotifiedRevision: null,
+        },
+      };
+
+    case "BEGIN_STAGED_CHANGE": {
+      if (!state.activeSession) return state;
+      return {
+        ...state,
+        stagedChange: {
+          ...createEmptyStagedChange(state.stagedChange.requestToken + 1),
+          active: true,
+        },
+      };
+    }
+
+    case "STAGED_ROUTE_STARTED": {
+      if (!state.stagedChange.active) return state;
+      return {
+        ...state,
+        stagedChange: {
+          ...state.stagedChange,
+          draftDestination: action.destination,
+          draftRoutes: [],
+          selectedIndex: 0,
+          status: "planning",
+          error: null,
+          requestToken: action.requestToken,
+        },
+      };
+    }
+
+    case "STAGED_ROUTE_RESOLVED": {
+      if (!state.stagedChange.active || action.requestToken !== state.stagedChange.requestToken) {
+        return state;
+      }
+      if (action.routes.length === 0) {
+        return {
+          ...state,
+          stagedChange: {
+            ...state.stagedChange,
+            draftRoutes: [],
+            selectedIndex: 0,
+            status: "error",
+            error: "当前位置无可达驾车路线",
+          },
+        };
+      }
+      return {
+        ...state,
+        stagedChange: {
+          ...state.stagedChange,
+          draftRoutes: action.routes,
+          selectedIndex: 0,
+          status: "ready",
+          error: null,
+        },
+      };
+    }
+
+    case "STAGED_ROUTE_FAILED": {
+      if (!state.stagedChange.active || action.requestToken !== state.stagedChange.requestToken) {
+        return state;
+      }
+      return {
+        ...state,
+        stagedChange: {
+          ...state.stagedChange,
+          draftRoutes: [],
+          selectedIndex: 0,
+          status: "error",
+          error: action.error,
+        },
+      };
+    }
+
+    case "SELECT_STAGED_ROUTE": {
+      if (
+        !state.stagedChange.active ||
+        action.index < 0 ||
+        action.index >= state.stagedChange.draftRoutes.length
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        stagedChange: {
+          ...state.stagedChange,
+          selectedIndex: action.index,
+        },
+      };
+    }
+
+    case "CANCEL_STAGED_CHANGE":
+      return {
+        ...state,
+        stagedChange: createEmptyStagedChange(state.stagedChange.requestToken + 1),
+      };
+
+    case "COMMIT_STAGED_CHANGE": {
+      if (
+        !state.activeSession ||
+        !state.stagedChange.active ||
+        state.stagedChange.status !== "ready" ||
+        !state.stagedChange.draftDestination
+      ) {
+        return state;
+      }
+      const nextRoute = state.stagedChange.draftRoutes[state.stagedChange.selectedIndex];
+      if (!nextRoute) return state;
+
+      return {
+        ...state,
+        lifecycle: "navigating",
+        activeSession: {
+          ...state.activeSession,
+          destination: state.stagedChange.draftDestination,
+          routeId: nextRoute.routeId,
+          targetRevision: state.activeSession.targetRevision + 1,
+          remainingDistanceM: nextRoute.distanceM,
+          etaSeconds: nextRoute.durationS,
+          maneuver: null,
+          arrivedNoticeVisible: false,
+          rerouting: false,
+          rerouteError: null,
+        },
+        stagedChange: createEmptyStagedChange(state.stagedChange.requestToken + 1),
+        demoPlayback: state.appMode === "demo"
+          ? { ...createEmptyDemoPlayback(), status: "playing", currentPositionWgs84: state.demoPlayback.currentPositionWgs84 }
+          : state.demoPlayback,
+        ocr: {
+          ...state.ocr,
+          visionState: "idle",
+          firstLockNotifiedRevision: null,
+        },
+      };
+    }
+
+    case "DEMO_PAUSE": {
+      if (state.appMode !== "demo" || state.demoPlayback.status !== "playing") {
+        return state;
+      }
+      return {
+        ...state,
+        demoPlayback: {
+          ...state.demoPlayback,
+          status: "paused",
+        },
+      };
+    }
+
+    case "DEMO_RESUME": {
+      if (state.appMode !== "demo" || state.demoPlayback.status !== "paused") {
+        return state;
+      }
+      return {
+        ...state,
+        demoPlayback: {
+          ...state.demoPlayback,
+          status: "playing",
+        },
+      };
+    }
+
+    case "DEMO_RESTART": {
+      if (state.appMode !== "demo" || !state.activeSession) {
+        return state;
+      }
+      return {
+        ...state,
+        lifecycle: "navigating",
+        activeSession: {
+          ...state.activeSession,
+          arrivedNoticeVisible: false,
+        },
+        demoPlayback: {
+          status: "playing",
+          stepIndex: 0,
+          distanceAlongM: 0,
+          currentPositionWgs84: state.routePreview.originWgs84,
+          headingDeg: null,
+        },
+      };
+    }
+
+    case "DEMO_TICK": {
+      if (state.appMode !== "demo" || state.demoPlayback.status !== "playing" || !state.activeSession) {
+        return state;
+      }
+      return {
+        ...state,
+        lifecycle: action.arrived ? "arrived_nearby" : state.lifecycle,
+        activeSession: {
+          ...state.activeSession,
+          remainingDistanceM: action.remainingDistanceM,
+          etaSeconds: action.etaSeconds,
+          maneuver: action.maneuver,
+          arrivedNoticeVisible: action.arrived ? true : state.activeSession.arrivedNoticeVisible,
+        },
+        demoPlayback: {
+          status: action.arrived ? "arrived" : "playing",
+          stepIndex: action.stepIndex,
+          distanceAlongM: action.distanceAlongM,
+          currentPositionWgs84: action.positionWgs84,
+          headingDeg: action.headingDeg,
+        },
+      };
+    }
+
+    case "MAP_USER_INTERACTED":
+      return {
+        ...state,
+        mapCamera: {
+          ...state.mapCamera,
+          viewportMode: "free_explore",
+        },
+      };
+
+    case "MAP_RECENTER":
+      return {
+        ...state,
+        mapCamera: {
+          ...state.mapCamera,
+          viewportMode: "following",
+        },
+      };
+
+    case "MAP_SET_OVERVIEW":
+      return {
+        ...state,
+        mapCamera: {
+          ...state.mapCamera,
+          viewportMode: "overview",
+        },
+      };
+
+    case "MAP_SET_PERSPECTIVE":
+      return {
+        ...state,
+        mapCamera: {
+          ...state.mapCamera,
+          perspective: action.perspective,
+        },
+      };
+
+    case "SET_DRAWER_STATE":
+      return {
+        ...state,
+        layout: {
+          ...state.layout,
+          drawer: action.drawer,
+        },
+      };
+
+    case "SET_SPLIT_RATIO": {
+      if (!Number.isFinite(action.splitRatio)) return state;
+      return {
+        ...state,
+        layout: {
+          ...state.layout,
+          splitRatio: Math.min(0.8, Math.max(0.2, action.splitRatio)),
+        },
+      };
+    }
+
+    case "TOGGLE_VIDEO_FULLSCREEN": {
+      if (state.appMode !== "live" || !isNavigationActive(state)) {
+        return state;
+      }
+      const nextFullscreen =
+        action.fullscreen !== undefined
+          ? action.fullscreen
+          : state.layout.viewMode !== "live_video_fullscreen";
+      return {
+        ...state,
+        layout: {
+          ...state.layout,
+          viewMode: nextFullscreen ? "live_video_fullscreen" : "live_split",
+        },
+      };
+    }
+
+    case "LIVE_GPS_UPDATED": {
+      if (state.appMode !== "live") return state;
+      const isCredible = action.level !== "unavailable" && action.positionWgs84 !== null;
+      return {
+        ...state,
+        gpsHealth: {
+          ...state.gpsHealth,
+          level: action.level,
+          accuracyM: action.accuracyM,
+          ageMs: action.ageMs,
+          lastCredibleWgs84: isCredible ? action.positionWgs84 : state.gpsHealth.lastCredibleWgs84,
+          lastCredibleHeadingDeg:
+            isCredible && action.headingDeg !== null
+              ? action.headingDeg
+              : state.gpsHealth.lastCredibleHeadingDeg,
+        },
+      };
+    }
+
+    case "BACKEND_CONNECTION_CHANGED":
+      return {
+        ...state,
+        gpsHealth: {
+          ...state.gpsHealth,
+          backendConnected: action.connected,
+        },
+      };
+
+    case "CAMERA_STATE_CHANGED": {
+      if (state.appMode !== "live") return state;
+      return {
+        ...state,
+        camera: {
+          state: action.state,
+          error: action.error ?? null,
+        },
+      };
+    }
+
+    case "SET_OCR_CONTROL": {
+      if (state.appMode !== "live") return state;
+      return {
+        ...state,
+        ocr: {
+          ...state.ocr,
+          control: action.control,
+          visionState: action.control === "off" ? "idle" : state.ocr.visionState,
+        },
+      };
+    }
+
+    case "VISION_EVENT_RECEIVED": {
+      if (state.appMode !== "live" || !state.activeSession) return state;
+      if (
+        action.sessionId !== state.activeSession.sessionId ||
+        action.targetRevision !== state.activeSession.targetRevision
+      ) {
+        return state;
+      }
+      if (state.ocr.control === "off") {
+        return state;
+      }
+      const nextNotifiedRevision =
+        action.visionState === "locked" && action.frameAvailable
+          ? state.ocr.firstLockNotifiedRevision ?? action.targetRevision
+          : state.ocr.firstLockNotifiedRevision;
+
+      return {
+        ...state,
+        ocr: {
+          ...state.ocr,
+          visionState: action.frameAvailable ? action.visionState : "lost",
+          firstLockNotifiedRevision: nextNotifiedRevision,
+        },
+      };
+    }
+
+    case "SET_VOICE_GUIDANCE":
+      return {
+        ...state,
+        voiceGuidance: {
+          enabled: action.enabled,
+        },
+      };
+  }
+}

@@ -321,4 +321,36 @@ describe("AmapLiveController", () => {
     );
     expect(snapshots[snapshots.length - 1].statusText).toContain("无可达");
   });
+
+  it("reports 3-tier gpsHealth (normal / low_accuracy / unavailable) alongside existing fields (UI-50)", () => {
+    const snapshots: LiveNavSnapshot[] = [];
+    const controller = new AmapLiveController({
+      onSnapshot: (s) => snapshots.push(s),
+      requestRecalculateRoute: async () => null,
+    });
+
+    controller.setMode("live");
+    expect(snapshots[snapshots.length - 1].gpsHealth).toBe("unavailable");
+
+    // accuracy <= 50m & online -> normal
+    controller.ingestFix(makeFix({ sequence: 1, lat: 22.3734, lon: 113.5786, accuracy_m: 12 }), BASE_TIME_MS + 50);
+    expect(snapshots[snapshots.length - 1].gpsHealth).toBe("normal");
+
+    // 50m < accuracy <= 100m & online -> low_accuracy
+    controller.ingestFix(makeFix({ sequence: 2, lat: 22.3735, lon: 113.5786, accuracy_m: 75 }, 500), BASE_TIME_MS + 550);
+    expect(snapshots[snapshots.length - 1].gpsHealth).toBe("low_accuracy");
+    expect(snapshots[snapshots.length - 1].online).toBe(true);
+    expect(snapshots[snapshots.length - 1].weakSignal).toBe(false);
+
+    // accuracy > 100m -> unavailable (and weakSignal=true)
+    controller.ingestFix(makeFix({ sequence: 3, lat: 22.3736, lon: 113.5786, accuracy_m: 140 }, 1000), BASE_TIME_MS + 1050);
+    expect(snapshots[snapshots.length - 1].gpsHealth).toBe("unavailable");
+    expect(snapshots[snapshots.length - 1].weakSignal).toBe(true);
+
+    // Recover to normal, then expire heartbeat -> unavailable
+    controller.ingestFix(makeFix({ sequence: 4, lat: 22.3737, lon: 113.5786, accuracy_m: 10 }, 1500), BASE_TIME_MS + 1550);
+    expect(snapshots[snapshots.length - 1].gpsHealth).toBe("normal");
+    controller.tickHeartbeat(BASE_TIME_MS + 15_000);
+    expect(snapshots[snapshots.length - 1].gpsHealth).toBe("unavailable");
+  });
 });
