@@ -47,6 +47,7 @@ export class AmapMapAdapter {
   private destMarker: any = null;
   private carMarker: any = null;
   private poiMarkers: any[] = [];
+  private activeRoutePolyline: any = null;
 
   mount(AMap: any, containerId: string): void {
     this.AMap = AMap;
@@ -71,7 +72,6 @@ export class AmapMapAdapter {
     this.map.addControl(this.geolocation);
 
     this.driving = new AMap.Driving({
-      map: this.map,
       showTraffic: true,
       policy: AMap.DrivingPolicy.LEAST_TIME,
     });
@@ -228,7 +228,29 @@ export class AmapMapAdapter {
     this.poiMarkers.push(marker);
   }
 
+  renderRoutePolyline(path: [number, number][]): void {
+    this.clearRoutePolyline();
+    if (!this.map || !this.AMap || path.length < 2) return;
+    this.activeRoutePolyline = new this.AMap.Polyline({
+      map: this.map,
+      path,
+      strokeColor: "#2563eb",
+      strokeWeight: 6,
+      strokeOpacity: 0.9,
+      lineJoin: "round",
+      showDir: true,
+    });
+  }
+
+  clearRoutePolyline(): void {
+    if (this.activeRoutePolyline) {
+      this.activeRoutePolyline.setMap(null);
+      this.activeRoutePolyline = null;
+    }
+  }
+
   clearDrivingOverlay(): void {
+    this.clearRoutePolyline();
     this.driving?.clear();
   }
 
