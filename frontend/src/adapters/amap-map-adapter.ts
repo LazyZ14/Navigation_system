@@ -1,0 +1,281 @@
+import { gcj02ToWgs84, wgs84ToGcj02 } from "../coord-transform";
+import type { Gcj02Position, Wgs84Position } from "../state/navigation-types";
+
+/**
+ * Single WGS-84 <-> GCJ-02 boundary conversion helpers (ADR-002).
+ * All Amap SDK [lon, lat] tuples stay confined to this adapter layer.
+ */
+
+export function toAmapGcj02(wgs: Wgs84Position): Gcj02Position {
+  const gcj = wgs84ToGcj02(wgs.lat, wgs.lon);
+  return { crs: "GCJ-02", lat: gcj.lat, lon: gcj.lon };
+}
+
+export function fromAmapGcj02(gcj: Gcj02Position): Wgs84Position {
+  const wgs = gcj02ToWgs84(gcj.lat, gcj.lon);
+  return { crs: "WGS-84", lat: wgs.lat, lon: wgs.lon };
+}
+
+export function gcj02ToTuple(gcj: Gcj02Position): [number, number] {
+  return [gcj.lon, gcj.lat];
+}
+
+export function tupleToGcj02(tuple: [number, number]): Gcj02Position {
+  return { crs: "GCJ-02", lon: tuple[0], lat: tuple[1] };
+}
+
+export function toAmapLngLatTuple(wgs: Wgs84Position): [number, number] {
+  return gcj02ToTuple(toAmapGcj02(wgs));
+}
+
+export function fromAmapLngLatTuple(tuple: [number, number]): Wgs84Position {
+  return fromAmapGcj02(tupleToGcj02(tuple));
+}
+
+/**
+ * Thin impure wrapper isolating Amap JS API v2 map, marker, driving, and search instances.
+ * Preserves Phase 1A behavior while keeping SDK calls decoupled from state transitions.
+ */
+export class AmapMapAdapter {
+  private AMap: any = null;
+  private map: any = null;
+  private geolocation: any = null;
+  private driving: any = null;
+  private placeSearch: any = null;
+
+  private originMarker: any = null;
+  private destMarker: any = null;
+  private carMarker: any = null;
+  private poiMarkers: any[] = [];
+
+  mount(AMap: any, containerId: string): void {
+    this.AMap = AMap;
+    this.map = new AMap.Map(containerId, {
+      center: [113.5786, 22.3734],
+      zoom: 13,
+      viewMode: "3D",
+      pitch: 35,
+    });
+
+    this.map.addControl(new AMap.Scale());
+    this.map.addControl(new AMap.ToolBar({ position: "RT" }));
+
+    this.geolocation = new AMap.Geolocation({
+      enableHighAccuracy: true,
+      timeout: 10000,
+      zoomToAccuracy: true,
+      buttonPosition: "RB",
+      showMarker: true,
+      showCircle: true,
+    });
+    this.map.addControl(this.geolocation);
+
+    this.driving = new AMap.Driving({
+      map: this.map,
+      showTraffic: true,
+      policy: AMap.DrivingPolicy.LEAST_TIME,
+    });
+
+    this.placeSearch = new AMap.PlaceSearch({
+      pageSize: 8,
+      pageIndex: 1,
+      city: "全国",
+    });
+  }
+
+  isMounted(): boolean {
+    return this.map !== null && this.AMap !== null;
+  }
+
+  hasDriving(): boolean {
+    return this.driving !== null && this.map !== null;
+  }
+
+  hasPlaceSearch(): boolean {
+    return this.placeSearch !== null;
+  }
+
+  onMapClick(handler: (lngLat: [number, number]) => void): void {
+    if (!this.map) return;
+    this.map.on("click", (e: any) => {
+      handler([e.lnglat.getLng(), e.lnglat.getLat()]);
+    });
+  }
+
+  getCenterTuple(): [number, number] | null {
+    if (!this.map) return null;
+    const center = this.map.getCenter();
+    return [center.getLng(), center.getLat()];
+  }
+
+  panTo(lngLat: [number, number]): void {
+    this.map?.panTo(lngLat);
+  }
+
+  setZoomAndCenter(zoom: number, lngLat: [number, number]): void {
+    this.map?.setZoomAndCenter(zoom, lngLat);
+  }
+
+  setFitView(includeOriginDestOnly = false): void {
+    if (!this.map) return;
+    if (includeOriginDestOnly) {
+      this.map.setFitView([this.originMarker, this.destMarker].filter(Boolean));
+    } else {
+      this.map.setFitView();
+    }
+  }
+
+  setFitViewWithPois(): void {
+    if (!this.map) return;
+    this.map.setFitView([this.carMarker, this.originMarker, ...this.poiMarkers].filter(Boolean));
+  }
+
+  setOriginMarker(lngLat: [number, number], title = "起点"): void {
+    if (!this.map || !this.AMap) return;
+    if (this.originMarker) {
+      this.originMarker.setPosition(lngLat);
+    } else {
+      this.originMarker = new this.AMap.Marker({
+        position: lngLat,
+        title,
+        label: { content: "起", offset: new this.AMap.Pixel(0, -20) },
+        map: this.map,
+      });
+    }
+  }
+
+  setDestinationMarker(lngLat: [number, number], title = "终点"): void {
+    if (!this.map || !this.AMap) return;
+    if (this.destMarker) {
+      this.destMarker.setPosition(lngLat);
+    } else {
+      this.destMarker = new this.AMap.Marker({
+        position: lngLat,
+        title,
+        label: { content: "终", offset: new this.AMap.Pixel(0, -20) },
+        map: this.map,
+      });
+    }
+  }
+
+  clearDestinationMarker(): void {
+    if (this.destMarker) {
+      this.destMarker.setMap(null);
+      this.destMarker = null;
+    }
+  }
+
+  upsertCarMarker(lngLat: [number, number], headingDeg: number | null): void {
+    if (!this.map || !this.AMap) return;
+    if (!this.carMarker) {
+      this.carMarker = new this.AMap.Marker({
+        map: this.map,
+        position: lngLat,
+        icon: "https://a.amap.com/jsapi_demos/static/demo-center-v2/car.png",
+        offset: new this.AMap.Pixel(-13, -26),
+        angle: headingDeg ?? 0,
+      });
+    } else {
+      this.carMarker.setPosition(lngLat);
+      if (headingDeg !== null && Number.isFinite(headingDeg) && typeof this.carMarker.setAngle === "function") {
+        this.carMarker.setAngle(headingDeg);
+      }
+    }
+  }
+
+  startDemoMoveAlong(path: [number, number][]): void {
+    if (!this.map || !this.AMap || path.length === 0) return;
+    if (this.carMarker) {
+      if (typeof this.carMarker.stopMove === "function") {
+        this.carMarker.stopMove();
+      }
+      this.carMarker.setMap(null);
+    }
+    this.carMarker = new this.AMap.Marker({
+      map: this.map,
+      position: path[0],
+      icon: "https://a.amap.com/jsapi_demos/static/demo-center-v2/car.png",
+      offset: new this.AMap.Pixel(-13, -26),
+      autoRotation: true,
+      angle: -90,
+    });
+    this.carMarker.moveAlong(path, {
+      duration: 200,
+      autoRotation: true,
+    });
+    this.carMarker.on("moving", (e: any) => {
+      this.map?.setCenter(e.target.getPosition());
+    });
+  }
+
+  clearPoiMarkers(): void {
+    this.poiMarkers.forEach((m) => m.setMap(null));
+    this.poiMarkers = [];
+  }
+
+  addPoiMarker(lngLat: [number, number], title: string, labelContent: string, onClick: () => void): void {
+    if (!this.map || !this.AMap) return;
+    const marker = new this.AMap.Marker({
+      map: this.map,
+      position: lngLat,
+      title,
+      label: {
+        content: labelContent,
+        offset: new this.AMap.Pixel(0, -20),
+      },
+    });
+    marker.on("click", onClick);
+    this.poiMarkers.push(marker);
+  }
+
+  clearDrivingOverlay(): void {
+    this.driving?.clear();
+  }
+
+  clearSessionOverlays(): void {
+    if (this.carMarker) {
+      if (typeof this.carMarker.stopMove === "function") {
+        this.carMarker.stopMove();
+      }
+      this.carMarker.setMap(null);
+      this.carMarker = null;
+    }
+    if (this.originMarker) {
+      this.originMarker.setMap(null);
+      this.originMarker = null;
+    }
+    if (this.destMarker) {
+      this.destMarker.setMap(null);
+      this.destMarker = null;
+    }
+    this.clearDrivingOverlay();
+  }
+
+  searchDriving(
+    origin: [number, number],
+    dest: [number, number],
+    callback: (status: string, result: any) => void,
+  ): void {
+    if (!this.driving || !this.AMap) return;
+    this.driving.search(
+      new this.AMap.LngLat(origin[0], origin[1]),
+      new this.AMap.LngLat(dest[0], dest[1]),
+      callback,
+    );
+  }
+
+  searchNearBy(
+    keyword: string,
+    center: [number, number],
+    radiusM: number,
+    callback: (status: string, result: any) => void,
+  ): void {
+    if (!this.placeSearch) return;
+    this.placeSearch.searchNearBy(keyword, center, radiusM, callback);
+  }
+
+  getCurrentPosition(callback: (status: string, result: any) => void): void {
+    if (!this.geolocation) return;
+    this.geolocation.getCurrentPosition(callback);
+  }
+}

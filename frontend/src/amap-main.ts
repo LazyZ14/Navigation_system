@@ -1,6 +1,5 @@
 import "./amap-style.css";
 import { getAmapCredentials, loadAmapSdk, saveAmapCredentials } from "./amap-config";
-import { gcj02ToWgs84, wgs84ToGcj02 } from "./coord-transform";
 import { analyzeUserIntent } from "./intent-parser";
 import {
   buildIndexedAmapRoute,
@@ -13,6 +12,13 @@ import {
   type LiveGpsFixPayload,
   type LiveNavSnapshot,
 } from "./amap-live-controller";
+import { createInitialAppState } from "./state/navigation-reducer";
+import { createNavigationStore } from "./state/navigation-store";
+import {
+  AmapMapAdapter,
+  fromAmapLngLatTuple,
+  toAmapLngLatTuple,
+} from "./adapters/amap-map-adapter";
 
 export interface MapClickAction {
   target: "origin" | "destination";
@@ -254,15 +260,8 @@ function bootstrapAmapPage(): void {
   const inputAmapKey = document.querySelector<HTMLInputElement>("#input-amap-key")!;
   const inputAmapSecurity = document.querySelector<HTMLInputElement>("#input-amap-security")!;
 
-  let amapInstance: any = null;
-  let geolocationPlugin: any = null;
-  let drivingPlugin: any = null;
-  let placeSearchPlugin: any = null;
-
-  let originMarker: any = null;
-  let destMarker: any = null;
-  let carMarker: any = null;
-  let poiMarkers: any[] = [];
+  const mapAdapter = new AmapMapAdapter();
+  const store = createNavigationStore(createInitialAppState());
 
   let originLngLat: [number, number] | null = null;
   let destLngLat: [number, number] | null = null;
@@ -270,6 +269,8 @@ function bootstrapAmapPage(): void {
   let isLiveRouteActive = false;
   let hasCenteredLiveVehicle = false;
   let hasStickyStatusAlert = false;
+  let searchSeq = 0;
+  let routeSeq = 0;
   const searchGuard = new DrivingSearchGuard();
 
   let speechRecognitionInstance: any = null;
@@ -281,9 +282,16 @@ function bootstrapAmapPage(): void {
   const liveController = new AmapLiveController({
     onSnapshot: renderLiveSnapshot,
     requestRecalculateRoute: async (originGcj: GcjPoint) => {
-      if (!destLngLat || !drivingPlugin) return null;
+      if (!destLngLat || !mapAdapter.hasDriving()) return null;
+      store.dispatch({ type: "NAVIGATION_REROUTE_STARTED" });
       setOrigin([originGcj.lon, originGcj.lat], "偏航重算起点");
-      return planDrivingRoute([originGcj.lon, originGcj.lat], destLngLat, true);
+      const rerouted = await planDrivingRoute([originGcj.lon, originGcj.lat], destLngLat, true);
+      if (rerouted) {
+        store.dispatch({ type: "NAVIGATION_REROUTE_RESOLVED", routeId: `reroute-${++routeSeq}` });
+      } else {
+        store.dispatch({ type: "NAVIGATION_REROUTE_FAILED", error: "当前位置无可达驾车路线" });
+      }
+      return rerouted;
     },
   });
 
@@ -330,61 +338,30 @@ function bootstrapAmapPage(): void {
 
   function setOrigin(lngLat: [number, number], title = "起点"): void {
     originLngLat = lngLat;
-    if (!amapInstance) {
+    store.dispatch({
+      type: "SELECT_PREVIEW_ORIGIN",
+      originWgs84: fromAmapLngLatTuple(lngLat),
+    });
+    if (!mapAdapter.isMounted()) {
       updatePointsDisplay();
       return;
     }
-    if (originMarker) {
-      originMarker.setPosition(lngLat);
-    } else {
-      originMarker = new window.AMap.Marker({
-        position: lngLat,
-        title,
-        label: { content: "起", offset: new window.AMap.Pixel(0, -20) },
-        map: amapInstance,
-      });
-    }
+    mapAdapter.setOriginMarker(lngLat, title);
     updatePointsDisplay();
   }
 
   function setDestination(lngLat: [number, number], title = "终点"): void {
     destLngLat = lngLat;
-    if (!amapInstance) {
+    if (!mapAdapter.isMounted()) {
       updatePointsDisplay();
       return;
     }
-    if (destMarker) {
-      destMarker.setPosition(lngLat);
-    } else {
-      destMarker = new window.AMap.Marker({
-        position: lngLat,
-        title,
-        label: { content: "终", offset: new window.AMap.Pixel(0, -20) },
-        map: amapInstance,
-      });
-    }
+    mapAdapter.setDestinationMarker(lngLat, title);
     updatePointsDisplay();
   }
 
   function clearMapSessionState(): void {
-    if (carMarker) {
-      if (typeof carMarker.stopMove === "function") {
-        carMarker.stopMove();
-      }
-      carMarker.setMap(null);
-      carMarker = null;
-    }
-    if (originMarker) {
-      originMarker.setMap(null);
-      originMarker = null;
-    }
-    if (destMarker) {
-      destMarker.setMap(null);
-      destMarker = null;
-    }
-    if (drivingPlugin) {
-      drivingPlugin.clear();
-    }
+    mapAdapter.clearSessionOverlays();
     originLngLat = null;
     destLngLat = null;
     currentRoutePath = [];
@@ -395,25 +372,12 @@ function bootstrapAmapPage(): void {
     routeResultBox.style.display = "none";
     liveTurnBanner.style.display = "none";
     liveController.clearRoute();
+    store.dispatch({ type: "CONFIRM_END_NAVIGATION" });
     updatePointsDisplay();
   }
 
   function ensureLiveCarMarker(lngLat: [number, number], headingDeg: number | null): void {
-    if (!amapInstance) return;
-    if (!carMarker) {
-      carMarker = new window.AMap.Marker({
-        map: amapInstance,
-        position: lngLat,
-        icon: "https://a.amap.com/jsapi_demos/static/demo-center-v2/car.png",
-        offset: new window.AMap.Pixel(-13, -26),
-        angle: headingDeg ?? 0,
-      });
-    } else {
-      carMarker.setPosition(lngLat);
-      if (headingDeg !== null && Number.isFinite(headingDeg) && typeof carMarker.setAngle === "function") {
-        carMarker.setAngle(headingDeg);
-      }
-    }
+    mapAdapter.upsertCarMarker(lngLat, headingDeg);
   }
 
   function highlightActiveStep(stepIndex: number): void {
@@ -432,6 +396,15 @@ function bootstrapAmapPage(): void {
 
   function renderLiveSnapshot(snap: LiveNavSnapshot): void {
     if (snap.mode !== "live") return;
+
+    store.dispatch({
+      type: "LIVE_GPS_UPDATED",
+      level: snap.gpsHealth,
+      accuracyM: snap.accuracyM,
+      ageMs: snap.delayMs,
+      positionWgs84: snap.rawWgs84 ? { crs: "WGS-84", lat: snap.rawWgs84.lat, lon: snap.rawWgs84.lon } : null,
+      headingDeg: snap.displayHeadingDeg,
+    });
 
     // 1. 信号徽章
     if (snap.recalculating) {
@@ -467,12 +440,12 @@ function bootstrapAmapPage(): void {
         setOrigin(gcjTuple, "实车当前位置");
       }
 
-      if (amapInstance) {
+      if (mapAdapter.isMounted()) {
         if (!hasCenteredLiveVehicle) {
-          amapInstance.setZoomAndCenter(16, gcjTuple);
+          mapAdapter.setZoomAndCenter(16, gcjTuple);
           hasCenteredLiveVehicle = true;
         } else if (isLiveRouteActive) {
-          amapInstance.panTo(gcjTuple);
+          mapAdapter.panTo(gcjTuple);
         }
       }
     }
@@ -480,11 +453,23 @@ function bootstrapAmapPage(): void {
     // 4. 导航中实时进度、转向提示与到达状态
     if (snap.match && isLiveRouteActive) {
       if (snap.arrived) {
+        store.dispatch({ type: "NAVIGATION_ARRIVED" });
         routeDistTimeEl.textContent = "🎉 已到达终点附近";
         liveTurnBanner.style.display = "block";
         liveTurnCurrent.textContent = "🎉 您已到达目的地附近，本次实车导航结束";
         liveTurnNext.textContent = "";
       } else {
+        store.dispatch({
+          type: "NAVIGATION_PROGRESS_UPDATED",
+          remainingDistanceM: snap.match.remainingDistanceM,
+          etaSeconds: snap.match.remainingDurationS,
+          maneuver: {
+            instruction: snap.match.currentInstruction,
+            nextInstruction: snap.match.nextInstruction,
+            distanceM: snap.match.remainingDistanceM,
+            stepIndex: snap.match.currentStepIndex,
+          },
+        });
         const remKm =
           snap.match.remainingDistanceM >= 1000
             ? `${(snap.match.remainingDistanceM / 1000).toFixed(2)} 公里`
@@ -523,6 +508,7 @@ function bootstrapAmapPage(): void {
 
   function switchAppMode(mode: AmapAppMode): void {
     clearMapSessionState();
+    store.dispatch({ type: "SET_APP_MODE", mode });
     applyModeUI(mode);
     liveController.setMode(mode);
 
@@ -553,8 +539,7 @@ function bootstrapAmapPage(): void {
   });
 
   function clearPoiMarkers(): void {
-    poiMarkers.forEach((m) => m.setMap(null));
-    poiMarkers = [];
+    mapAdapter.clearPoiMarkers();
   }
 
   function planDrivingRoute(
@@ -562,7 +547,7 @@ function bootstrapAmapPage(): void {
     dest: [number, number],
     isAutoRecalc = false,
   ): Promise<IndexedAmapRoute | null> {
-    if (!drivingPlugin || !amapInstance) {
+    if (!mapAdapter.hasDriving()) {
       return Promise.resolve(null);
     }
 
@@ -570,6 +555,16 @@ function bootstrapAmapPage(): void {
     if (!isAutoRecalc) {
       hasStickyStatusAlert = false;
       statusEl.textContent = "正在规划最优驾车路线...";
+      store.dispatch({
+        type: "ROUTE_PREVIEW_STARTED",
+        originWgs84: fromAmapLngLatTuple(origin),
+        destination: {
+          poiId: `dest-${searchToken}`,
+          name: "已选终点",
+          position: fromAmapLngLatTuple(dest),
+        },
+        requestToken: searchToken,
+      });
       if (liveController.getMode() === "live") {
         isLiveRouteActive = false;
         routeResultBox.style.display = "none";
@@ -577,14 +572,14 @@ function bootstrapAmapPage(): void {
         liveController.clearRoute();
       }
     }
-    drivingPlugin.clear();
+    mapAdapter.clearDrivingOverlay();
 
     return new Promise((resolve) => {
-      drivingPlugin.search(
-        new window.AMap.LngLat(origin[0], origin[1]),
-        new window.AMap.LngLat(dest[0], dest[1]),
+      mapAdapter.searchDriving(
+        origin,
+        dest,
         (status: string, result: any) => {
-          if (!searchGuard.acceptOrCleanupStale(searchToken, () => drivingPlugin?.clear())) {
+          if (!searchGuard.acceptOrCleanupStale(searchToken, () => mapAdapter.clearDrivingOverlay())) {
             resolve(null);
             return;
           }
@@ -594,6 +589,20 @@ function bootstrapAmapPage(): void {
             const route = result.routes[0];
             const distKm = (route.distance / 1000).toFixed(1);
             const timeMin = Math.round(route.time / 60);
+
+            if (!isAutoRecalc) {
+              store.dispatch({
+                type: "ROUTE_PREVIEW_RESOLVED",
+                requestToken: searchToken,
+                alternatives: result.routes.map((r: any, idx: number) => ({
+                  routeId: `route-${searchToken}-${idx}`,
+                  distanceM: r.distance ?? 0,
+                  durationS: r.time ?? 0,
+                  trafficLights: r.traffic_lights ?? 0,
+                  tolls: r.tolls ?? 0,
+                })),
+              });
+            }
 
             statusEl.innerHTML = isAutoRecalc
               ? `✅ 已偏航重新规划路线`
@@ -621,14 +630,23 @@ function bootstrapAmapPage(): void {
               isLiveRouteActive = true;
               if (!isAutoRecalc) {
                 liveController.setActiveRoute(indexed);
+                store.dispatch({
+                  type: "START_NAVIGATION",
+                  sessionId: `live-${searchToken}`,
+                });
               }
             } else {
-              amapInstance.setFitView();
+              mapAdapter.setFitView();
             }
             resolve(indexed);
           } else {
             if (!isAutoRecalc) {
               hasStickyStatusAlert = true;
+              store.dispatch({
+                type: "ROUTE_PREVIEW_FAILED",
+                requestToken: searchToken,
+                error: result?.info || "当前位置无可达驾车路线",
+              });
             }
             statusEl.innerHTML = `<span style="color:#ef4444;">算路失败: ${result?.info || "当前位置无可达驾车路线"}</span>`;
             resolve(null);
@@ -642,12 +660,14 @@ function bootstrapAmapPage(): void {
     const cleanInput = rawInput.trim();
     if (!cleanInput) return;
 
-    if (!placeSearchPlugin) {
+    if (!mapAdapter.hasPlaceSearch()) {
       statusEl.innerHTML = `<span style="color:#ef4444;">搜索插件尚未就绪，请稍候</span>`;
       return;
     }
 
     const intentResult = analyzeUserIntent(cleanInput);
+    const reqToken = ++searchSeq;
+    store.dispatch({ type: "SEARCH_STARTED", query: cleanInput, requestToken: reqToken });
 
     aiAgentBubble.style.display = "flex";
     if (intentResult.isFuzzyMatched) {
@@ -665,8 +685,7 @@ function bootstrapAmapPage(): void {
     } else if (originLngLat) {
       centerCoords = originLngLat;
     } else {
-      const mapCenter = amapInstance.getCenter();
-      centerCoords = [mapCenter.getLng(), mapCenter.getLat()];
+      centerCoords = mapAdapter.getCenterTuple() ?? [113.5786, 22.3734];
     }
 
     clearPoiMarkers();
@@ -674,30 +693,29 @@ function bootstrapAmapPage(): void {
     const searchWord = intentResult.searchKeywords[0] || cleanInput;
     poiResultsContainer.innerHTML = `<div class="status-text">🔍 正在搜寻周边 5km 内的“${searchWord}”...</div>`;
 
-    placeSearchPlugin.searchNearBy(
+    mapAdapter.searchNearBy(
       searchWord,
       centerCoords,
       5000,
       (status: string, result: any) => {
         if (status === "complete" && result.poiList && result.poiList.pois && result.poiList.pois.length > 0) {
           const pois = result.poiList.pois;
+          store.dispatch({
+            type: "SEARCH_RESOLVED",
+            requestToken: reqToken,
+            results: pois.map((poi: any, index: number) => ({
+              poiId: poi.id || `poi-${reqToken}-${index}`,
+              name: poi.name,
+              address: poi.address || poi.type || "",
+              position: fromAmapLngLatTuple([poi.location.getLng(), poi.location.getLat()]),
+            })),
+          });
           poiResultsContainer.innerHTML = "";
 
           pois.forEach((poi: any, index: number) => {
             const poiLng = poi.location.getLng();
             const poiLat = poi.location.getLat();
             const distanceStr = poi.distance ? `${Math.round(poi.distance)} 米` : "附近";
-
-            const marker = new window.AMap.Marker({
-              map: amapInstance,
-              position: [poiLng, poiLat],
-              title: poi.name,
-              label: {
-                content: `${index + 1}. ${poi.name}`,
-                offset: new window.AMap.Pixel(0, -20),
-              },
-            });
-            poiMarkers.push(marker);
 
             const card = document.createElement("div");
             card.className = "poi-card";
@@ -710,7 +728,7 @@ function bootstrapAmapPage(): void {
             `;
 
             card.addEventListener("click", () => {
-              amapInstance.panTo([poiLng, poiLat]);
+              mapAdapter.panTo([poiLng, poiLat]);
               if (liveController.getMode() === "live") {
                 const snap = liveController.getSnapshot();
                 if (snap.displayPositionGcj) {
@@ -729,15 +747,20 @@ function bootstrapAmapPage(): void {
               }
             });
 
-            marker.on("click", () => {
+            mapAdapter.addPoiMarker([poiLng, poiLat], poi.name, `${index + 1}. ${poi.name}`, () => {
               card.click();
             });
 
             poiResultsContainer.appendChild(card);
           });
 
-          amapInstance.setFitView([carMarker, originMarker, ...poiMarkers].filter(Boolean));
+          mapAdapter.setFitViewWithPois();
         } else {
+          store.dispatch({
+            type: "SEARCH_FAILED",
+            requestToken: reqToken,
+            error: `未在周边 5km 找到与“${searchWord}”匹配的地点`,
+          });
           poiResultsContainer.innerHTML = `
             <div class="status-text" style="color: #64748b;">
               未在周边 5km 找到与“${searchWord}”匹配的地点，可尝试更换关键词或移动地图。
@@ -810,51 +833,18 @@ function bootstrapAmapPage(): void {
     try {
       statusEl.textContent = "正在联网加载底图与导航服务...";
       const AMap = await loadAmapSdk();
-
-      amapInstance = new AMap.Map("amap-container", {
-        center: [113.5786, 22.3734],
-        zoom: 13,
-        viewMode: "3D",
-        pitch: 35,
-      });
-
-      amapInstance.addControl(new AMap.Scale());
-      amapInstance.addControl(new AMap.ToolBar({ position: "RT" }));
-
-      geolocationPlugin = new AMap.Geolocation({
-        enableHighAccuracy: true,
-        timeout: 10000,
-        zoomToAccuracy: true,
-        buttonPosition: "RB",
-        showMarker: true,
-        showCircle: true,
-      });
-      amapInstance.addControl(geolocationPlugin);
-
-      drivingPlugin = new AMap.Driving({
-        map: amapInstance,
-        showTraffic: true,
-        policy: AMap.DrivingPolicy.LEAST_TIME,
-      });
-
-      placeSearchPlugin = new AMap.PlaceSearch({
-        pageSize: 8,
-        pageIndex: 1,
-        city: "全国",
-      });
+      mapAdapter.mount(AMap, "amap-container");
 
       // 地图点击拾取：按当前模式严格隔离
-      amapInstance.on("click", (e: any) => {
-        const clickedLngLat: [number, number] = [e.lnglat.getLng(), e.lnglat.getLat()];
+      mapAdapter.onMapClick((clickedLngLat) => {
         const action = resolveMapClickAction(
           liveController.getMode(),
           Boolean(originLngLat),
           Boolean(destLngLat),
         );
 
-        if (action.clearDestination && destMarker) {
-          destMarker.setMap(null);
-          destMarker = null;
+        if (action.clearDestination) {
+          mapAdapter.clearDestinationMarker();
           destLngLat = null;
         }
 
@@ -877,11 +867,11 @@ function bootstrapAmapPage(): void {
       // Demo 浏览器定位按钮事件
       btnLocate.addEventListener("click", () => {
         locationInfoEl.textContent = "正在请求浏览器 GPS/网络定位...";
-        geolocationPlugin.getCurrentPosition((status: string, result: any) => {
+        mapAdapter.getCurrentPosition((status: string, result: any) => {
           if (status === "complete") {
             const gcjLat = result.position.lat;
             const gcjLon = result.position.lng;
-            const wgs = gcj02ToWgs84(gcjLat, gcjLon);
+            const wgs = fromAmapLngLatTuple([gcjLon, gcjLat]);
 
             locationInfoEl.innerHTML = `
               <strong>定位成功:</strong><br/>
@@ -918,15 +908,12 @@ function bootstrapAmapPage(): void {
 
       // Demo 预设测试路线 (珠海金鼎大学城 -> 珠海大剧院日月贝)
       btnUsePreset.addEventListener("click", () => {
-        const wgsOrigin = { lon: 113.5786, lat: 22.3734 };
-        const wgsDest = { lon: 113.5824, lat: 22.2816 };
+        const wgsOrigin = { crs: "WGS-84" as const, lon: 113.5786, lat: 22.3734 };
+        const wgsDest = { crs: "WGS-84" as const, lon: 113.5824, lat: 22.2816 };
 
-        const gcjOrigin = wgs84ToGcj02(wgsOrigin.lat, wgsOrigin.lon);
-        const gcjDest = wgs84ToGcj02(wgsDest.lat, wgsDest.lon);
-
-        setOrigin([gcjOrigin.lon, gcjOrigin.lat], "金鼎高新区");
-        setDestination([gcjDest.lon, gcjDest.lat], "珠海大剧院(日月贝)");
-        amapInstance.setFitView([originMarker, destMarker]);
+        setOrigin(toAmapLngLatTuple(wgsOrigin), "金鼎高新区");
+        setDestination(toAmapLngLatTuple(wgsDest), "珠海大剧院(日月贝)");
+        mapAdapter.setFitView(true);
       });
 
       btnPlanRoute.addEventListener("click", () => {
@@ -943,29 +930,7 @@ function bootstrapAmapPage(): void {
       // Demo 模拟巡航
       btnStartCruise.addEventListener("click", () => {
         if (liveController.getMode() !== "demo" || currentRoutePath.length === 0) return;
-
-        if (carMarker) {
-          carMarker.stopMove();
-          carMarker.setMap(null);
-        }
-
-        carMarker = new AMap.Marker({
-          map: amapInstance,
-          position: currentRoutePath[0],
-          icon: "https://a.amap.com/jsapi_demos/static/demo-center-v2/car.png",
-          offset: new AMap.Pixel(-13, -26),
-          autoRotation: true,
-          angle: -90,
-        });
-
-        carMarker.moveAlong(currentRoutePath, {
-          duration: 200,
-          autoRotation: true,
-        });
-
-        carMarker.on("moving", (e: any) => {
-          amapInstance.setCenter(e.target.getPosition());
-        });
+        mapAdapter.startDemoMoveAlong(currentRoutePath);
       });
 
       initSpeechRecognition();
