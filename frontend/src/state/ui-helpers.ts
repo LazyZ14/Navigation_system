@@ -15,9 +15,9 @@ export function clampSplitRatio(ratio: number, containerWidthPx = 1200): number 
   let maxR = MAX_SPLIT_RATIO;
   if (Number.isFinite(containerWidthPx) && containerWidthPx > 0) {
     const pxRatio = MIN_PANE_WIDTH_PX / containerWidthPx;
-    if (pxRatio < 0.5) {
+    if (containerWidthPx >= MIN_PANE_WIDTH_PX * 2 + 10) {
       minR = Math.max(minR, pxRatio);
-      maxR = Math.min(maxR, 1 - pxRatio);
+      maxR = Math.min(maxR, 1 - pxRatio - 10 / containerWidthPx);
     } else {
       minR = 0.4;
       maxR = 0.6;

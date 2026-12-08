@@ -20,6 +20,7 @@ export interface DemoPlaybackTick {
   headingDeg: number;
   distanceAlongM: number;
   remainingDistanceM: number;
+  distanceToNextManeuverM: number;
   etaSeconds: number;
   currentStepIndex: number;
   currentInstruction: string;
@@ -174,6 +175,7 @@ export class DemoPlaybackEngine {
       headingDeg,
       distanceAlongM: this.distanceAlongM,
       remainingDistanceM,
+      distanceToNextManeuverM: Math.max(0, (this.route.steps[currentStepIndex]?.endDistanceM ?? this.totalLengthM) - this.distanceAlongM),
       etaSeconds,
       currentStepIndex,
       currentInstruction,

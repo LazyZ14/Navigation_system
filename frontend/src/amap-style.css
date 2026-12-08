@@ -292,7 +292,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   top: 16px;
   left: 16px;
   z-index: 22;
-  width: min(var(--drawer-width), calc(100vw - 24px));
+  width: min(var(--drawer-width), calc(100% - 24px));
   max-height: calc(100% - 32px);
   display: flex;
   flex-direction: column;

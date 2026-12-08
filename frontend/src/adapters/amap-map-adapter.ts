@@ -48,7 +48,6 @@ export class AmapMapAdapter {
   private carMarker: any = null;
   private poiMarkers: any[] = [];
   private activeRoutePolyline: any = null;
-  private programmaticCameraDepth = 0;
 
   mount(AMap: any, containerId: string): void {
     this.AMap = AMap;
@@ -105,22 +104,24 @@ export class AmapMapAdapter {
 
   onUserMapInteraction(handler: () => void): void {
     if (!this.map) return;
-    const onInteract = () => {
-      if (this.programmaticCameraDepth === 0) {
+    this.map.on("dragstart", handler);
+    // SDK zoomstart also fires for programmatic animations, including deferred events.
+    const container = this.map.getContainer?.() as HTMLElement | undefined;
+    if (!container) return;
+    container.addEventListener("wheel", handler, { passive: true });
+    container.addEventListener("dblclick", handler);
+    container.addEventListener("click", (event: MouseEvent) => {
+      // shortcut: SDK toolbar DOM classes are private; recheck when upgrading AMap.
+      if ((event.target as Element | null)?.closest?.(".amap-toolbar, .amap-touch-toolbar")) handler();
+    }, true);
+    container.addEventListener("touchmove", (event: TouchEvent) => {
+      if (event.touches.length > 1) handler();
+    }, { passive: true });
+    container.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (["+", "=", "-", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
         handler();
       }
-    };
-    this.map.on("dragstart", onInteract);
-    this.map.on("zoomstart", onInteract);
-  }
-
-  private runProgrammaticCamera(fn: () => void): void {
-    this.programmaticCameraDepth += 1;
-    try {
-      fn();
-    } finally {
-      this.programmaticCameraDepth = Math.max(0, this.programmaticCameraDepth - 1);
-    }
+    });
   }
 
   applyFollowCamera(
@@ -128,68 +129,64 @@ export class AmapMapAdapter {
     zoom: number,
     pitchDeg: number,
     rotationDeg: number,
+    viewportHeightPx?: number,
   ): void {
     if (!this.map) return;
-    this.runProgrammaticCamera(() => {
-      if (typeof this.map.setZoomAndCenter === "function") {
-        this.map.setZoomAndCenter(zoom, center, false, 200);
-      } else if (typeof this.map.panTo === "function") {
-        this.map.panTo(center);
-      }
-      if (typeof this.map.setPitch === "function") {
-        this.map.setPitch(pitchDeg, false, 200);
-      }
-      if (typeof this.map.setRotation === "function") {
-        this.map.setRotation(rotationDeg, false, 200);
-      }
-    });
+    if (typeof this.map.setZoomAndCenter === "function") {
+      this.map.setZoomAndCenter(zoom, center, true);
+    } else if (typeof this.map.panTo === "function") {
+      this.map.panTo(center, 0);
+    }
+    if (typeof this.map.setPitch === "function") {
+      this.map.setPitch(pitchDeg, true);
+    }
+    if (typeof this.map.setRotation === "function") {
+      this.map.setRotation(rotationDeg, true);
+    }
+    const height = viewportHeightPx ?? this.map.getSize?.().height;
+    if (Number.isFinite(height) && height > 0 && typeof this.map.panBy === "function") {
+      // panBy uses screen pixels (positive Y moves the map down), including under 3D pitch.
+      this.map.panBy(0, height * 0.18, 0);
+    }
   }
 
   applyOverviewCamera(): void {
     if (!this.map) return;
-    this.runProgrammaticCamera(() => {
-      if (typeof this.map.setPitch === "function") {
-        this.map.setPitch(0, false, 200);
+    if (typeof this.map.setPitch === "function") {
+      this.map.setPitch(0, false, 200);
+    }
+    if (typeof this.map.setRotation === "function") {
+      this.map.setRotation(0, false, 200);
+    }
+    if (typeof this.map.setFitView === "function") {
+      const overlays = [this.activeRoutePolyline, this.originMarker, this.destMarker, this.carMarker].filter(Boolean);
+      if (overlays.length > 0) {
+        this.map.setFitView(overlays);
+      } else {
+        this.map.setFitView();
       }
-      if (typeof this.map.setRotation === "function") {
-        this.map.setRotation(0, false, 200);
-      }
-      if (typeof this.map.setFitView === "function") {
-        const overlays = [this.activeRoutePolyline, this.originMarker, this.destMarker, this.carMarker].filter(Boolean);
-        if (overlays.length > 0) {
-          this.map.setFitView(overlays);
-        } else {
-          this.map.setFitView();
-        }
-      }
-    });
+    }
   }
 
   setPitch(pitchDeg: number): void {
     if (!this.map) return;
-    this.runProgrammaticCamera(() => {
-      if (typeof this.map.setPitch === "function") {
-        this.map.setPitch(pitchDeg, false, 200);
-      }
-    });
+    if (typeof this.map.setPitch === "function") {
+      this.map.setPitch(pitchDeg, false, 200);
+    }
   }
 
   zoomIn(): void {
     if (!this.map) return;
-    this.runProgrammaticCamera(() => {
-      if (typeof this.map.zoomIn === "function") {
-        this.map.zoomIn();
-      }
-    });
+    if (typeof this.map.zoomIn === "function") {
+      this.map.zoomIn();
+    }
   }
 
   zoomOut(): void {
     if (!this.map) return;
-    this.runProgrammaticCamera(() => {
-      if (typeof this.map.zoomOut === "function") {
-        this.map.zoomOut();
-      }
-    });
+    if (typeof this.map.zoomOut === "function") {
+      this.map.zoomOut();
+    }
   }
 
   resize(): void {

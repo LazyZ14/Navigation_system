@@ -24,6 +24,7 @@ export interface AmapRouteMatch {
   distanceToRouteM: number;
   distanceAlongRouteM: number;
   remainingDistanceM: number;
+  distanceToNextManeuverM: number;
   remainingDurationS: number;
   currentStepIndex: number;
   currentInstruction: string;
@@ -193,6 +194,7 @@ export function matchPointToAmapRoute(
       distanceToRouteM: 0,
       distanceAlongRouteM: 0,
       remainingDistanceM: 0,
+      distanceToNextManeuverM: 0,
       remainingDurationS: 0,
       currentStepIndex: 0,
       currentInstruction: "",
@@ -210,6 +212,7 @@ export function matchPointToAmapRoute(
       distanceToRouteM: d,
       distanceAlongRouteM: 0,
       remainingDistanceM: d,
+      distanceToNextManeuverM: d,
       remainingDurationS: 0,
       currentStepIndex: 0,
       currentInstruction: route.steps[0]?.instruction ?? "",
@@ -295,6 +298,7 @@ export function matchPointToAmapRoute(
     distanceToRouteM: best.distanceToRouteM,
     distanceAlongRouteM: best.distanceAlongRouteM,
     remainingDistanceM,
+    distanceToNextManeuverM: Math.max(0, (route.steps[currentStepIndex]?.endDistanceM ?? totalDistM) - best.distanceAlongRouteM),
     remainingDurationS,
     currentStepIndex,
     currentInstruction,

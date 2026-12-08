@@ -47,7 +47,7 @@ import {
   gcj02ToTuple,
   toAmapLngLatTuple,
 } from "./adapters/amap-map-adapter";
-import { DemoPlaybackEngine } from "./adapters/demo-playback-engine";
+import { DemoPlaybackEngine, type DemoPlaybackTick } from "./adapters/demo-playback-engine";
 import { MapCameraController } from "./adapters/map-camera-controller";
 
 export interface MapClickAction {
@@ -392,6 +392,7 @@ function bootstrapAmapPage(): void {
   let lastVehicleGcj: GcjPoint | null = null;
   let lastVehicleHeadingDeg: number | null = null;
   let lastVehicleSpeedMps: number | null = null;
+  let lastDistanceToNextManeuverM: number | null = null;
   let mapMoreMenuOpen = false;
 
   let originLngLat: [number, number] | null = null;
@@ -547,6 +548,7 @@ function bootstrapAmapPage(): void {
       lastRenderedSplitRatio = state.layout.splitRatio;
       if (state.layout.viewMode !== "live_video_fullscreen") {
         mapAdapter.resize();
+        applyFollowCameraIfNeeded();
       }
     }
 
@@ -601,12 +603,7 @@ function bootstrapAmapPage(): void {
     demoTimer = setInterval(() => {
       if (!demoEngine) return;
       const tick = demoEngine.tick(DEMO_TICK_INTERVAL_MS);
-      const gcjTuple = gcj02ToTuple(tick.positionGcj02);
-      lastVehicleGcj = { lat: tick.positionGcj02.lat, lon: tick.positionGcj02.lon };
-      lastVehicleHeadingDeg = tick.headingDeg;
-      lastVehicleSpeedMps = 13.89;
-      mapAdapter.upsertCarMarker(gcjTuple, tick.headingDeg);
-      applyFollowCameraIfNeeded(tick.remainingDistanceM);
+      renderDemoVehicle(tick);
       store.dispatch({
         type: "DEMO_TICK",
         stepIndex: tick.currentStepIndex,
@@ -630,7 +627,16 @@ function bootstrapAmapPage(): void {
     }, DEMO_TICK_INTERVAL_MS);
   }
 
-  function applyFollowCameraIfNeeded(distanceToNextManeuverM: number | null): void {
+  function renderDemoVehicle(tick: DemoPlaybackTick): void {
+    lastVehicleGcj = { lat: tick.positionGcj02.lat, lon: tick.positionGcj02.lon };
+    lastVehicleHeadingDeg = tick.headingDeg;
+    lastVehicleSpeedMps = 13.89;
+    lastDistanceToNextManeuverM = tick.distanceToNextManeuverM;
+    mapAdapter.upsertCarMarker(gcj02ToTuple(tick.positionGcj02), tick.headingDeg);
+    applyFollowCameraIfNeeded();
+  }
+
+  function applyFollowCameraIfNeeded(): void {
     const state = store.getState();
     if (!mapAdapter.isMounted() || !lastVehicleGcj) return;
     if (!isNavigationActive(state) || state.mapCamera.viewportMode !== "following") return;
@@ -641,7 +647,7 @@ function bootstrapAmapPage(): void {
       headingDeg: lastVehicleHeadingDeg,
       speedMps: lastVehicleSpeedMps,
       gpsHealth: state.appMode === "live" ? state.gpsHealth.level : "normal",
-      distanceToNextManeuverM,
+      distanceToNextManeuverM: lastDistanceToNextManeuverM,
       perspective: state.mapCamera.perspective,
       viewportHeightPx: mapContainerEl.clientHeight || 800,
     });
@@ -650,6 +656,7 @@ function bootstrapAmapPage(): void {
       frame.zoom,
       frame.pitchDeg,
       frame.rotationDeg,
+      mapContainerEl.clientHeight || 800,
     );
   }
 
@@ -778,6 +785,7 @@ function bootstrapAmapPage(): void {
     lastVehicleGcj = null;
     lastVehicleHeadingDeg = null;
     lastVehicleSpeedMps = null;
+    lastDistanceToNextManeuverM = null;
     updatePointsDisplay();
   }
 
@@ -923,6 +931,7 @@ function bootstrapAmapPage(): void {
       lastVehicleGcj = { ...snap.displayPositionGcj };
       lastVehicleHeadingDeg = snap.displayHeadingDeg;
       lastVehicleSpeedMps = snap.speedKmh !== null ? snap.speedKmh / 3.6 : null;
+      lastDistanceToNextManeuverM = snap.match?.distanceToNextManeuverM ?? null;
 
       if (!liveActive) {
         const firstOrigin = originLngLat === null;
@@ -935,7 +944,7 @@ function bootstrapAmapPage(): void {
           mapAdapter.setZoomAndCenter(16, gcjTuple);
           hasCenteredLiveVehicle = true;
         } else if (liveActive) {
-          applyFollowCameraIfNeeded(snap.match?.remainingDistanceM ?? null);
+          applyFollowCameraIfNeeded();
         }
       }
     }
@@ -1320,6 +1329,7 @@ function bootstrapAmapPage(): void {
     btnVoiceSearch.classList.remove("recording");
     btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
     const sessionId = `${state.appMode}-${++sessionSeq}`;
+    if (state.appMode === "live") clampLayoutSplitRatio();
     store.dispatch({ type: "START_NAVIGATION", sessionId });
     mapAdapter.clearPoiMarkers();
     mapAdapter.renderRoutePolyline(chosen.pathTuples);
@@ -1334,13 +1344,16 @@ function bootstrapAmapPage(): void {
 
     if (state.appMode === "live") {
       liveController.setActiveRoute(chosen.indexed);
+      cameraController.reset();
+      lastDistanceToNextManeuverM = null;
+      applyFollowCameraIfNeeded();
       void cameraPort.activate(sessionId, 1, state.routePreview.destination);
     } else {
       // Demo: 确定性步进器，绝不触发相机/OCR
       demoEngine = new DemoPlaybackEngine(chosen.indexed);
       const firstTick = demoEngine.start();
-      mapAdapter.upsertCarMarker(gcj02ToTuple(firstTick.positionGcj02), firstTick.headingDeg);
-      mapAdapter.setFitView();
+      cameraController.reset();
+      renderDemoVehicle(firstTick);
       startDemoTicker();
     }
   });
@@ -1396,6 +1409,7 @@ function bootstrapAmapPage(): void {
       );
       if (store.getState().appMode === "live") {
         liveController.setActiveRoute(chosen.indexed);
+        lastDistanceToNextManeuverM = null;
         void cameraPort.updateTarget(
           nextSession.sessionId,
           nextSession.targetRevision,
@@ -1404,7 +1418,8 @@ function bootstrapAmapPage(): void {
       } else {
         demoEngine = new DemoPlaybackEngine(chosen.indexed);
         const tick = demoEngine.start();
-        mapAdapter.upsertCarMarker(gcj02ToTuple(tick.positionGcj02), tick.headingDeg);
+        cameraController.reset();
+        renderDemoVehicle(tick);
         startDemoTicker();
       }
     }
@@ -1427,7 +1442,8 @@ function bootstrapAmapPage(): void {
   btnDemoRestart.addEventListener("click", () => {
     if (!demoEngine) return;
     const tick = demoEngine.restart();
-    mapAdapter.upsertCarMarker(gcj02ToTuple(tick.positionGcj02), tick.headingDeg);
+    cameraController.reset();
+    renderDemoVehicle(tick);
     store.dispatch({ type: "DEMO_RESTART" });
     startDemoTicker();
   });
@@ -1471,10 +1487,26 @@ function bootstrapAmapPage(): void {
     store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: clamped });
   }
 
-  let isDraggingSplit = false;
+  function clampLayoutSplitRatio(): void {
+    const width = workspaceShellEl.clientWidth || window.innerWidth || 1200;
+    const state = store.getState();
+    const clamped = clampSplitRatio(state.layout.splitRatio, width);
+    if (Math.abs(clamped - state.layout.splitRatio) > 0.0001) {
+      store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: clamped });
+    }
+  }
+
+  let draggingSplitPointerId: number | null = null;
+  function stopSplitDrag(): void {
+    if (draggingSplitPointerId === null) return;
+    draggingSplitPointerId = null;
+    splitDividerEl.classList.remove("dragging");
+    mapAdapter.resize();
+  }
   splitDividerEl.addEventListener("pointerdown", (e: PointerEvent) => {
     if (store.getState().layout.viewMode !== "live_split") return;
-    isDraggingSplit = true;
+    if (draggingSplitPointerId !== null) return;
+    draggingSplitPointerId = e.pointerId;
     splitDividerEl.classList.add("dragging");
     if (typeof splitDividerEl.setPointerCapture === "function" && typeof e.pointerId === "number") {
       try {
@@ -1485,19 +1517,20 @@ function bootstrapAmapPage(): void {
     }
   });
   window.addEventListener("pointermove", (e: PointerEvent) => {
-    if (!isDraggingSplit) return;
+    if (draggingSplitPointerId === null || e.pointerId !== draggingSplitPointerId) return;
+    if (store.getState().layout.viewMode !== "live_split") { stopSplitDrag(); return; }
     updateSplitRatioFromClientX(e.clientX);
   });
-  window.addEventListener("pointerup", () => {
-    if (!isDraggingSplit) return;
-    isDraggingSplit = false;
-    splitDividerEl.classList.remove("dragging");
-    mapAdapter.resize();
+  window.addEventListener("pointerup", (e: PointerEvent) => {
+    if (e.pointerId === draggingSplitPointerId) stopSplitDrag();
   });
+  window.addEventListener("pointercancel", stopSplitDrag);
+  splitDividerEl.addEventListener("lostpointercapture", stopSplitDrag);
   splitDividerEl.addEventListener("keydown", (e: KeyboardEvent) => {
     if (store.getState().layout.viewMode !== "live_split") return;
     const step = e.key === "ArrowLeft" ? -0.02 : e.key === "ArrowRight" ? 0.02 : 0;
     if (step === 0) return;
+    e.preventDefault();
     const width = workspaceShellEl.clientWidth || window.innerWidth || 1200;
     const next = clampSplitRatio(store.getState().layout.splitRatio + step, width);
     saveSplitRatioPreference(window.localStorage, next);
@@ -1512,20 +1545,17 @@ function bootstrapAmapPage(): void {
   });
 
   btnVideoFullscreen.addEventListener("click", () => {
+    stopSplitDrag();
+    clampLayoutSplitRatio();
     store.dispatch({ type: "TOGGLE_VIDEO_FULLSCREEN" });
   });
 
   window.addEventListener("resize", () => {
     const state = store.getState();
-    if (state.layout.viewMode === "live_split") {
-      const width = workspaceShellEl.clientWidth || window.innerWidth || 1200;
-      const clamped = clampSplitRatio(state.layout.splitRatio, width);
-      if (Math.abs(clamped - state.layout.splitRatio) > 0.001) {
-        store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: clamped });
-      }
-    }
+    if (state.layout.viewMode !== "single_map") clampLayoutSplitRatio();
     if (state.layout.viewMode !== "live_video_fullscreen") {
       mapAdapter.resize();
+      applyFollowCameraIfNeeded();
     }
   });
 
@@ -1541,7 +1571,7 @@ function bootstrapAmapPage(): void {
     store.dispatch({ type: "MAP_RECENTER" });
     const state = store.getState();
     if (isNavigationActive(state) && lastVehicleGcj) {
-      applyFollowCameraIfNeeded(state.activeSession?.remainingDistanceM ?? null);
+      applyFollowCameraIfNeeded();
     } else if (lastVehicleGcj) {
       mapAdapter.setZoomAndCenter(16, [lastVehicleGcj.lon, lastVehicleGcj.lat]);
     }
@@ -1558,7 +1588,7 @@ function bootstrapAmapPage(): void {
     store.dispatch({ type: "MAP_SET_PERSPECTIVE", perspective: next });
     const state = store.getState();
     if (isNavigationActive(state) && state.mapCamera.viewportMode === "following" && lastVehicleGcj) {
-      applyFollowCameraIfNeeded(state.activeSession?.remainingDistanceM ?? null);
+      applyFollowCameraIfNeeded();
     } else if (state.mapCamera.viewportMode !== "overview") {
       mapAdapter.setPitch(next === "3d" ? 50 : 0);
     }

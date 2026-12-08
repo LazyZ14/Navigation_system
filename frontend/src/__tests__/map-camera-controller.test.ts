@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  computeAnchorOffsetCenterGcj,
   computeAutoZoom,
   MapCameraController,
   shortestAngleDeltaDeg,
@@ -28,7 +27,7 @@ describe("MapCameraController (UI-23, UI-32~36)", () => {
     });
     expect(f1.rotationDeg).toBeCloseTo(0, 1);
 
-    // Turning east (90 deg) while moving -> smoothly interpolates toward -90 (Amap CCW map rotation)
+    // Turning east eases counter-clockwise, expressed in the SDK range [0, 360).
     const f2 = cam.computeFollowFrame({
       vehicleGcj: { lat: 22.3705, lon: 113.58 },
       headingDeg: 90,
@@ -38,8 +37,8 @@ describe("MapCameraController (UI-23, UI-32~36)", () => {
       perspective: "3d",
       viewportHeightPx: 800,
     });
-    expect(Math.abs(f2.rotationDeg)).toBeGreaterThan(5);
-    expect(Math.abs(f2.rotationDeg)).toBeLessThan(90);
+    expect(f2.rotationDeg).toBeGreaterThan(270);
+    expect(f2.rotationDeg).toBeLessThan(355);
 
     // Stopped / low speed noisy heading (220 deg at 0.3 m/s) -> must NOT jump
     const f3 = cam.computeFollowFrame({
@@ -76,21 +75,21 @@ describe("MapCameraController (UI-23, UI-32~36)", () => {
     expect(urbanSlow).toBeGreaterThan(highwayCruise);
   });
 
-  it("anchors vehicle at 65-70% down the viewport along heading, independent of viewport size (UI-34)", () => {
+  it.each(["2d", "3d"] as const)("leaves %s screen anchoring to the SDK adapter for every viewport height (UI-34)", perspective => {
     const vehicle = { lat: 22.37, lon: 113.58 };
-    // Heading north (0 deg): map center must shift north of vehicle so vehicle renders below center (68% down)
-    const centerNorthSmall = computeAnchorOffsetCenterGcj(vehicle, 0, 17, 600, 0.68);
-    const centerNorthTall = computeAnchorOffsetCenterGcj(vehicle, 0, 17, 1200, 0.68);
-
-    expect(centerNorthSmall.lat).toBeGreaterThan(vehicle.lat);
-    expect(centerNorthSmall.lon).toBeCloseTo(vehicle.lon, 5);
-    // Taller viewport shifts center further ahead in meters so normalized 68% anchor stays constant
-    expect(centerNorthTall.lat - vehicle.lat).toBeCloseTo((centerNorthSmall.lat - vehicle.lat) * 2, 4);
-
-    // Heading east (90 deg): map center shifts east of vehicle
-    const centerEast = computeAnchorOffsetCenterGcj(vehicle, 90, 17, 800, 0.68);
-    expect(centerEast.lon).toBeGreaterThan(vehicle.lon);
-    expect(centerEast.lat).toBeCloseTo(vehicle.lat, 5);
+    for (const viewportHeightPx of [600, 1200]) {
+      const frame = new MapCameraController().computeFollowFrame({
+        vehicleGcj: vehicle,
+        headingDeg: 90,
+        speedMps: 8,
+        gpsHealth: "normal",
+        distanceToNextManeuverM: 400,
+        perspective,
+        viewportHeightPx,
+      });
+      expect(frame.centerGcj).toEqual(vehicle);
+      expect(frame.rotationDeg).toBe(270);
+    }
   });
 
   it("applies 3D pitch by default and 0 pitch in 2D mode (UI-35)", () => {
