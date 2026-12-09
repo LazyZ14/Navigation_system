@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRenderLockedBboxFromState,
   canStartNavigation,
   canSwitchAppMode,
   createInitialAppState,
@@ -320,13 +321,131 @@ describe("navigation-reducer (Phase 1A pure state machine)", () => {
       ocrHealthy: true,
     });
     expect(state.ocr.firstLockNotifiedRevision).toBe(1);
-    expect((state.ocr as any).lockedBbox).toEqual({ x1: 0.2, y1: 0.3, x2: 0.5, y2: 0.6 });
-    expect((state.ocr as any).frameWidth).toBe(1280);
+    expect(state.ocr.lockedBbox).toEqual({ x1: 0.2, y1: 0.3, x2: 0.5, y2: 0.6 });
+    expect(state.ocr.frameWidth).toBe(1280);
 
     // Manual OCR OFF suppresses bbox immediately and clears stored lockedBbox
     const ocrOff = navigationReducer(state, { type: "SET_OCR_CONTROL", control: "off" });
     expect(shouldRenderVisionBbox(ocrOff, validLockedEvent)).toBe(false);
-    expect((ocrOff.ocr as any).lockedBbox).toBeNull();
+    expect(ocrOff.ocr.lockedBbox).toBeNull();
+  });
+
+  it("enforces camera/ws fault clearing, valid bbox gate, relock suppression, and staged target reset (UI-20, UI-25..28)", () => {
+    let state = setupLiveReadyPreview();
+    state = navigationReducer(state, { type: "START_NAVIGATION", sessionId: "nav-vis-2" });
+    state = navigationReducer(state, { type: "CAMERA_STATE_CHANGED", state: "streaming" });
+    // Unchanged CAMERA_STATE_CHANGED is a no-op returning the same state reference
+    expect(navigationReducer(state, { type: "CAMERA_STATE_CHANGED", state: "streaming" })).toBe(state);
+
+    // Locked event with null or degenerate bbox must NOT record firstLockNotifiedRevision or locked state
+    const badLock = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "nav-vis-2",
+      targetRevision: 1,
+      visionState: "locked",
+      frameAvailable: true,
+      bbox: null,
+      targetName: "百津汤包",
+    });
+    expect(badLock.ocr.firstLockNotifiedRevision).toBeNull();
+    expect(badLock.ocr.visionState).not.toBe("locked");
+    expect(canRenderLockedBboxFromState(badLock)).toBe(false);
+
+    // Stale session / revision / Demo mode events are completely dropped by reducer
+    const wrongSession = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "other-sess",
+      targetRevision: 1,
+      visionState: "locked",
+      frameAvailable: true,
+      bbox: { x1: 0.2, y1: 0.2, x2: 0.5, y2: 0.5 },
+    });
+    expect(wrongSession).toBe(state);
+
+    // Valid lock for rev 1 -> transient lost -> relock preserves firstLockNotifiedRevision === 1
+    state = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "nav-vis-2",
+      targetRevision: 1,
+      visionState: "locked",
+      frameAvailable: true,
+      bbox: { x1: 0.2, y1: 0.2, x2: 0.5, y2: 0.5 },
+      targetName: "百津汤包",
+      frameWidth: 1280,
+      frameHeight: 720,
+      ocrActive: true,
+      ocrHealthy: true,
+    });
+    expect(state.ocr.firstLockNotifiedRevision).toBe(1);
+    expect(canRenderLockedBboxFromState(state)).toBe(true);
+
+    const transientLost = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "nav-vis-2",
+      targetRevision: 1,
+      visionState: "lost",
+      frameAvailable: true,
+      bbox: null,
+    });
+    expect(transientLost.ocr.lockedBbox).toBeNull();
+    expect(transientLost.ocr.firstLockNotifiedRevision).toBe(1);
+
+    const relocked = navigationReducer(transientLost, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "nav-vis-2",
+      targetRevision: 1,
+      visionState: "locked",
+      frameAvailable: true,
+      bbox: { x1: 0.22, y1: 0.22, x2: 0.52, y2: 0.52 },
+    });
+    expect(relocked.ocr.firstLockNotifiedRevision).toBe(1);
+
+    // Camera unavailable clears lockedBbox & ocrActive while preserving ocr.control and firstLockNotifiedRevision
+    const camDown = navigationReducer(relocked, { type: "CAMERA_STATE_CHANGED", state: "unavailable", error: "掉线" });
+    expect(camDown.ocr.lockedBbox).toBeNull();
+    expect(camDown.ocr.visionState).toBe("lost");
+    expect(camDown.ocr.ocrActive).toBe(false);
+    expect(camDown.ocr.firstLockNotifiedRevision).toBe(1);
+    expect(canRenderLockedBboxFromState(camDown)).toBe(false);
+
+    // WS disconnect clears lockedBbox without wiping camera.state or firstLockNotifiedRevision
+    const wsDown = navigationReducer(relocked, { type: "VISION_STREAM_DISCONNECTED" });
+    expect(wsDown.ocr.lockedBbox).toBeNull();
+    expect(wsDown.ocr.firstLockNotifiedRevision).toBe(1);
+    expect(wsDown.camera.state).toBe("streaming");
+
+    // Switching ON -> AUTO clears lockedBbox immediately, and VISION_STATUS_SYNCED syncs server state
+    let onLocked = navigationReducer(relocked, { type: "SET_OCR_CONTROL", control: "on" });
+    const switchedToAuto = navigationReducer(onLocked, { type: "SET_OCR_CONTROL", control: "auto" });
+    expect(switchedToAuto.ocr.lockedBbox).toBeNull();
+    const syncedIdle = navigationReducer(relocked, {
+      type: "VISION_STATUS_SYNCED",
+      sessionId: "nav-vis-2",
+      ocrActive: false,
+      ocrHealthy: true,
+      visionState: "idle",
+    });
+    expect(syncedIdle.ocr.lockedBbox).toBeNull();
+    expect(syncedIdle.ocr.ocrActive).toBe(false);
+
+    // COMMIT_STAGED_CHANGE clears lockedBbox & firstLockNotifiedRevision while keeping split & camera alive
+    let staged = navigationReducer(relocked, { type: "BEGIN_STAGED_CHANGE" });
+    staged = navigationReducer(staged, { type: "STAGED_ROUTE_STARTED", destination: DEST_B, requestToken: 9 });
+    staged = navigationReducer(staged, { type: "STAGED_ROUTE_RESOLVED", requestToken: 9, routes: [ROUTE_B1] });
+    const committed = navigationReducer(staged, { type: "COMMIT_STAGED_CHANGE" });
+    expect(committed.layout.viewMode).toBe("live_split");
+    expect(committed.camera.state).toBe("streaming");
+    expect(committed.ocr.lockedBbox).toBeNull();
+    expect(committed.ocr.firstLockNotifiedRevision).toBeNull();
+
+    // CLEAR_ROUTE_PREVIEW & duplicate START_NAVIGATION are no-ops during active navigation
+    expect(navigationReducer(committed, { type: "CLEAR_ROUTE_PREVIEW" })).toBe(committed);
+    expect(navigationReducer(committed, { type: "START_NAVIGATION", sessionId: "dup" })).toBe(committed);
+
+    // Demo mode ignores SET_OCR_CONTROL and TOGGLE_VIDEO_FULLSCREEN
+    const demo = createInitialAppState({ appMode: "demo" });
+    expect(navigationReducer(demo, { type: "SET_OCR_CONTROL", control: "on" })).toBe(demo);
+    expect(navigationReducer(demo, { type: "TOGGLE_VIDEO_FULLSCREEN", fullscreen: true })).toBe(demo);
   });
 
   it("notifies store subscribers on dispatched state transitions", () => {

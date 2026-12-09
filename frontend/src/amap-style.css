@@ -67,7 +67,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   background: #64748b;
 }
 
-/* 右侧实景视频槽位（Phase 2 占位态，UI-09, UI-15, UI-39） */
+/* 右侧实景视频槽位（UI-09, UI-15~18, UI-25~28, UI-37, UI-39, UI-40） */
 .vision-pane {
   position: relative;
   flex: 1 1 auto;
@@ -81,13 +81,37 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   overflow: hidden;
 }
 
-.vision-pane-toolbar {
+.vision-overlay-top,
+.vision-overlay-bottom {
   position: absolute;
-  top: 14px;
+  left: 14px;
   right: 14px;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.vision-overlay-top {
+  top: 14px;
   z-index: 10;
+  align-items: flex-start;
+}
+
+.vision-overlay-bottom {
+  bottom: 14px;
+  z-index: 9;
+  align-items: flex-end;
+}
+
+.vision-pane-toolbar {
+  margin-left: auto;
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  pointer-events: auto;
 }
 
 .vision-tool-btn {
@@ -160,9 +184,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .video-hud-panel {
-  position: absolute;
-  z-index: 9;
-  max-width: min(360px, calc(100% - 28px));
+  position: relative;
+  flex: 1 1 200px;
+  max-width: min(360px, 100%);
   background: rgba(15, 23, 42, 0.78);
   border: 1px solid rgba(148, 163, 184, 0.28);
   border-radius: 10px;
@@ -170,16 +194,12 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   color: #f8fafc;
   backdrop-filter: blur(8px);
   pointer-events: none;
+  box-sizing: border-box;
 }
 
-.video-hud-top-left {
-  top: 14px;
-  left: 14px;
-}
-
+.video-hud-top-left,
 .video-hud-bottom-left {
-  bottom: 14px;
-  left: 14px;
+  margin-right: auto;
 }
 
 .video-hud-title-row {
@@ -256,10 +276,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .status-indicators-bar {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  z-index: 9;
+  margin-left: auto;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
@@ -837,6 +854,15 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   transform: translateX(18px);
 }
 
+.status-error-text {
+  color: #ef4444;
+}
+
+.switch input:focus-visible + .slider {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
 /* Demo 底部极简播放控制条（UI-45, UI-46） */
 .demo-playback-bar {
   position: absolute;
@@ -988,6 +1014,10 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .poi-card {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  box-sizing: border-box;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -996,6 +1026,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.poi-card:focus-visible,
+.ocr-mode-btn:focus-visible,
+.vision-tool-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
 }
 
 .poi-card:hover {

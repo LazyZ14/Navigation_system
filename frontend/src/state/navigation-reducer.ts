@@ -1,16 +1,18 @@
-import type {
-  Action,
-  AppMode,
-  AppState,
-  DemoPlaybackSlice,
-  OcrSlice,
-  RoutePreviewSlice,
-  SearchSlice,
-  StagedChangeSlice,
-  VisionEventFence,
+import {
+  DEFAULT_SPLIT_RATIO,
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  type Action,
+  type AppMode,
+  type AppState,
+  type DemoPlaybackSlice,
+  type OcrSlice,
+  type RoutePreviewSlice,
+  type SearchSlice,
+  type StagedChangeSlice,
+  type VisionEventFence,
 } from "./navigation-types";
-
-const DEFAULT_SPLIT_RATIO = 0.4;
+import { isValidNormalizedBbox } from "../adapters/video-viewport";
 
 function createEmptySearch(inputMode: "text" | "voice" = "text", requestToken = 0): SearchSlice {
   return {
@@ -82,7 +84,7 @@ export interface InitialAppStateOptions {
 export function createInitialAppState(options: InitialAppStateOptions = {}): AppState {
   const splitRatio =
     typeof options.splitRatio === "number" && Number.isFinite(options.splitRatio)
-      ? Math.min(0.8, Math.max(0.2, options.splitRatio))
+      ? Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, options.splitRatio))
       : DEFAULT_SPLIT_RATIO;
 
   return {
@@ -164,7 +166,24 @@ export function shouldRenderVisionBbox(state: AppState, event: VisionEventFence)
   if (state.ocr.control === "off") return false;
   if (event.sessionId !== state.activeSession.sessionId) return false;
   if (event.targetRevision !== state.activeSession.targetRevision) return false;
+  if (event.bbox !== undefined && (event.bbox === null || !isValidNormalizedBbox(event.bbox))) {
+    return false;
+  }
   return event.visionState === "locked" && event.frameAvailable;
+}
+
+export function canRenderLockedBboxFromState(state: AppState): boolean {
+  if (state.appMode !== "live" || !isNavigationActive(state) || !state.activeSession) {
+    return false;
+  }
+  if (state.camera.state !== "streaming" || state.ocr.control === "off") {
+    return false;
+  }
+  return (
+    state.ocr.visionState === "locked" &&
+    state.ocr.lockedBbox !== null &&
+    isValidNormalizedBbox(state.ocr.lockedBbox)
+  );
 }
 
 export function navigationReducer(state: AppState, action: Action): AppState {
@@ -261,6 +280,7 @@ export function navigationReducer(state: AppState, action: Action): AppState {
       };
 
     case "CLEAR_ROUTE_PREVIEW":
+      if (isNavigationActive(state)) return state;
       return { ...state, lifecycle: "idle", routePreview: createEmptyRoutePreview(state.routePreview.requestToken + 1) };
 
     case "SELECT_PREVIEW_ORIGIN":
@@ -346,6 +366,9 @@ export function navigationReducer(state: AppState, action: Action): AppState {
     }
 
     case "START_NAVIGATION": {
+      if (isNavigationActive(state)) {
+        return state;
+      }
       const check = canStartNavigation(state);
       if (!check.allowed || !state.routePreview.destination) {
         return state;
@@ -755,7 +778,7 @@ export function navigationReducer(state: AppState, action: Action): AppState {
         ...state,
         layout: {
           ...state.layout,
-          splitRatio: Math.min(0.8, Math.max(0.2, action.splitRatio)),
+          splitRatio: Math.min(MAX_SPLIT_RATIO, Math.max(MIN_SPLIT_RATIO, action.splitRatio)),
         },
       };
     }
@@ -807,27 +830,49 @@ export function navigationReducer(state: AppState, action: Action): AppState {
 
     case "CAMERA_STATE_CHANGED": {
       if (state.appMode !== "live") return state;
+      const nextError = action.error ?? null;
+      const shouldClearOcr = action.state === "unavailable" || action.state === "off";
+      if (
+        state.camera.state === action.state &&
+        state.camera.error === nextError &&
+        (!shouldClearOcr ||
+          (state.ocr.lockedBbox === null &&
+            state.ocr.lockedTargetName === null &&
+            !state.ocr.ocrActive))
+      ) {
+        return state;
+      }
       return {
         ...state,
         camera: {
           state: action.state,
-          error: action.error ?? null,
+          error: nextError,
         },
+        ocr: shouldClearOcr
+          ? {
+              ...state.ocr,
+              visionState: action.state === "off" ? "idle" : "lost",
+              ocrActive: false,
+              lockedBbox: null,
+              lockedTargetName: null,
+            }
+          : state.ocr,
       };
     }
 
     case "SET_OCR_CONTROL": {
       if (state.appMode !== "live") return state;
-      const isOff = action.control === "off";
+      const shouldResetLock =
+        action.control === "off" || (state.ocr.control === "on" && action.control === "auto");
       return {
         ...state,
         ocr: {
           ...state.ocr,
           control: action.control,
-          visionState: isOff ? "idle" : state.ocr.visionState,
-          ocrActive: isOff ? false : state.ocr.ocrActive,
-          lockedBbox: isOff ? null : state.ocr.lockedBbox,
-          lockedTargetName: isOff ? null : state.ocr.lockedTargetName,
+          visionState: shouldResetLock ? "idle" : state.ocr.visionState,
+          ocrActive: shouldResetLock ? false : state.ocr.ocrActive,
+          lockedBbox: shouldResetLock ? null : state.ocr.lockedBbox,
+          lockedTargetName: shouldResetLock ? null : state.ocr.lockedTargetName,
         },
       };
     }
@@ -843,23 +888,30 @@ export function navigationReducer(state: AppState, action: Action): AppState {
       if (state.ocr.control === "off") {
         return state;
       }
+      const hasValidBbox = Boolean(action.bbox && isValidNormalizedBbox(action.bbox));
       const isLockedVisible =
-        action.visionState === "locked" && action.frameAvailable && action.bbox !== undefined && action.bbox !== null;
-      const nextNotifiedRevision =
-        action.visionState === "locked" && action.frameAvailable
-          ? state.ocr.firstLockNotifiedRevision ?? action.targetRevision
-          : state.ocr.firstLockNotifiedRevision;
+        action.visionState === "locked" && action.frameAvailable && hasValidBbox;
+      const nextVisionState = !action.frameAvailable
+        ? "lost"
+        : action.visionState === "locked" && !hasValidBbox
+          ? "searching"
+          : action.visionState;
+      const nextNotifiedRevision = isLockedVisible
+        ? state.ocr.firstLockNotifiedRevision ?? action.targetRevision
+        : state.ocr.firstLockNotifiedRevision;
 
       return {
         ...state,
         ocr: {
           ...state.ocr,
-          visionState: action.frameAvailable ? action.visionState : "lost",
+          visionState: nextVisionState,
           firstLockNotifiedRevision: nextNotifiedRevision,
           ocrActive: action.ocrActive ?? state.ocr.ocrActive,
           ocrHealthy: action.ocrHealthy ?? state.ocr.ocrHealthy,
           lockedBbox: isLockedVisible ? (action.bbox ?? null) : null,
-          lockedTargetName: isLockedVisible ? (action.targetName ?? state.activeSession.destination.name) : null,
+          lockedTargetName: isLockedVisible
+            ? (action.targetName ?? state.activeSession.destination.name)
+            : null,
           frameWidth:
             typeof action.frameWidth === "number" && action.frameWidth > 0
               ? action.frameWidth
@@ -868,6 +920,48 @@ export function navigationReducer(state: AppState, action: Action): AppState {
             typeof action.frameHeight === "number" && action.frameHeight > 0
               ? action.frameHeight
               : state.ocr.frameHeight,
+        },
+      };
+    }
+
+    case "VISION_STATUS_SYNCED": {
+      if (
+        state.appMode !== "live" ||
+        !state.activeSession ||
+        action.sessionId !== state.activeSession.sessionId
+      ) {
+        return state;
+      }
+      const keepLocked =
+        state.ocr.control !== "off" &&
+        action.ocrActive &&
+        action.visionState === "locked" &&
+        state.ocr.lockedBbox !== null;
+      return {
+        ...state,
+        ocr: {
+          ...state.ocr,
+          ocrActive: state.ocr.control === "off" ? false : action.ocrActive,
+          ocrHealthy: action.ocrHealthy,
+          visionState: state.ocr.control === "off" ? "idle" : action.visionState,
+          lockedBbox: keepLocked ? state.ocr.lockedBbox : null,
+          lockedTargetName: keepLocked ? state.ocr.lockedTargetName : null,
+        },
+      };
+    }
+
+    case "VISION_STREAM_DISCONNECTED": {
+      if (state.appMode !== "live") return state;
+      if (state.ocr.lockedBbox === null && state.ocr.visionState !== "locked") {
+        return state;
+      }
+      return {
+        ...state,
+        ocr: {
+          ...state.ocr,
+          visionState: state.ocr.visionState === "locked" ? "lost" : state.ocr.visionState,
+          lockedBbox: null,
+          lockedTargetName: null,
         },
       };
     }

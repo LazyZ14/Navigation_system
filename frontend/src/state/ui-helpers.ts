@@ -1,13 +1,26 @@
 import { canStartNavigation, canSwitchAppMode, isNavigationActive } from "./navigation-reducer";
-import type { AppState } from "./navigation-types";
+import {
+  DEFAULT_SPLIT_RATIO,
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  type AppState,
+} from "./navigation-types";
+
+export { DEFAULT_SPLIT_RATIO };
 
 export const VOICE_PREF_STORAGE_KEY = "nav_voice_guidance_enabled";
 export const SPLIT_RATIO_STORAGE_KEY = "nav_split_ratio";
-export const DEFAULT_SPLIT_RATIO = 0.4;
 
-const MIN_SPLIT_RATIO = 0.25;
-const MAX_SPLIT_RATIO = 0.7;
 const MIN_PANE_WIDTH_PX = 240;
+
+export function escapeHtml(raw: string): string {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
 
 export function clampSplitRatio(ratio: number, containerWidthPx = 1200): number {
   if (!Number.isFinite(ratio)) return DEFAULT_SPLIT_RATIO;
@@ -131,7 +144,26 @@ export function deriveTopTurnBarModel(state: AppState): TopTurnBarModel {
     };
   }
 
-  if (state.appMode === "live" && state.gpsHealth.level === "unavailable") {
+  const isLive = state.appMode === "live";
+  const isStale = isLive && state.gpsHealth.level === "unavailable";
+  const isLowAccuracy = isLive && state.gpsHealth.level === "low_accuracy";
+  const isArrived = state.lifecycle === "arrived_nearby" || state.activeSession.arrivedNoticeVisible;
+
+  if (isArrived) {
+    const arrivedSecondary = isStale
+      ? "定位不可用 · 导航仍保持运行，可在左侧控制卡点击“结束导航”退出"
+      : isLowAccuracy
+        ? "定位精度偏低 · 导航仍保持运行，可在左侧控制卡点击“结束导航”退出"
+        : "导航仍保持运行，可在左侧控制卡点击“结束导航”退出";
+    return {
+      visible: true,
+      isArrived: true,
+      primaryText: `已到达「${state.activeSession.destination.name}」附近`,
+      secondaryText: arrivedSecondary,
+    };
+  }
+
+  if (isStale) {
     return {
       visible: true,
       isArrived: false,
@@ -140,20 +172,14 @@ export function deriveTopTurnBarModel(state: AppState): TopTurnBarModel {
     };
   }
 
-  if (state.lifecycle === "arrived_nearby" || state.activeSession.arrivedNoticeVisible) {
-    return {
-      visible: true,
-      isArrived: true,
-      primaryText: `已到达「${state.activeSession.destination.name}」附近`,
-      secondaryText: "导航仍保持运行，可在左侧控制卡点击“结束导航”退出",
-    };
-  }
-
   const maneuver = state.activeSession.maneuver;
   const primaryText = maneuver?.instruction
     ? maneuver.instruction
     : `前往 ${state.activeSession.destination.name}`;
   const secondaryParts: string[] = [];
+  if (isLowAccuracy) {
+    secondaryParts.push("定位精度偏低");
+  }
   if (state.activeSession.remainingDistanceM !== null) {
     secondaryParts.push(`剩余 ${formatRemainingDistance(state.activeSession.remainingDistanceM)}`);
   }

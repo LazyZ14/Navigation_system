@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  isValidNormalizedBbox,
+  MjpegVideoViewport,
   projectNormalizedBboxToContain,
   shouldRenderVisionBbox,
   type VisionStreamEventPayload,
@@ -81,5 +83,62 @@ describe("shouldRenderVisionBbox (UI-27)", () => {
     expect(shouldRenderVisionBbox(baseEvent, { sessionId: "sess-1", targetRevision: 2 }, "off")).toBe(false);
     expect(shouldRenderVisionBbox({ ...baseEvent, state: "searching" }, { sessionId: "sess-1", targetRevision: 2 }, "on")).toBe(false);
     expect(shouldRenderVisionBbox({ ...baseEvent, frame_available: false }, { sessionId: "sess-1", targetRevision: 2 }, "on")).toBe(false);
+    expect(shouldRenderVisionBbox({ ...baseEvent, bbox: { x1: 0.6, y1: 0.2, x2: 0.4, y2: 0.4 } }, { sessionId: "sess-1", targetRevision: 2 }, "on")).toBe(false);
+    expect(shouldRenderVisionBbox(null, { sessionId: "sess-1", targetRevision: 2 }, "on")).toBe(false);
+    expect(shouldRenderVisionBbox(baseEvent, null, "on")).toBe(false);
+  });
+
+  it("handles square aspect, NaN/Infinity/out-of-range dimensions, and MjpegVideoViewport lifecycle", () => {
+    expect(
+      projectNormalizedBboxToContain(
+        { x1: 0.25, y1: 0.25, x2: 0.75, y2: 0.75 },
+        { width: 500, height: 500 },
+        { width: 200, height: 200 },
+      ),
+    ).toEqual({ x: 50, y: 50, width: 100, height: 100 });
+
+    expect(
+      projectNormalizedBboxToContain(
+        { x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.5 },
+        { width: Number.NaN, height: 720 },
+        { width: 640, height: 360 },
+      ),
+    ).toBeNull();
+    expect(isValidNormalizedBbox({ x1: -0.1, y1: 0, x2: 0.5, y2: 0.5 })).toBe(false);
+    expect(isValidNormalizedBbox({ x1: 0.2, y1: 0.2, x2: 0.2, y2: 0.5 })).toBe(false);
+
+    let observerCb: ((entries: Array<{ contentRect: { width: number; height: number } }>) => void) | null = null;
+    const disconnectSpy = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {
+          observerCb = cb;
+        }
+        observe() {}
+        disconnect = disconnectSpy;
+      },
+    );
+
+    const img = { src: "", removeAttribute: vi.fn(() => { img.src = ""; }) };
+    const stage = { clientWidth: 640, clientHeight: 480 };
+    const onResize = vi.fn();
+    const viewport = new MjpegVideoViewport({ imgEl: img, stageEl: stage, onResize });
+
+    viewport.attach("/video/live.mjpeg?t=1");
+    expect(viewport.isAttached()).toBe(true);
+    expect(img.src).toBe("/video/live.mjpeg?t=1");
+
+    observerCb?.([{ contentRect: { width: 1000, height: 800 } }]);
+    expect(onResize).toHaveBeenCalledTimes(1);
+    expect(viewport.getContainerSize()).toEqual({ width: 1000, height: 800 });
+
+    viewport.detach();
+    expect(viewport.isAttached()).toBe(false);
+    expect(img.removeAttribute).toHaveBeenCalledWith("src");
+
+    viewport.dispose();
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 });

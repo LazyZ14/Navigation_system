@@ -48,7 +48,7 @@ function isValidFinitePositive(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
-function isValidNormalizedBbox(bbox: NormalizedBBox): boolean {
+export function isValidNormalizedBbox(bbox: NormalizedBBox): boolean {
   return (
     Number.isFinite(bbox.x1) &&
     Number.isFinite(bbox.y1) &&
@@ -98,7 +98,7 @@ export function projectNormalizedBboxToContain(
 
 /**
  * Enforces UI-27 fencing: only locked events for the active (sessionId, targetRevision)
- * with an available frame and OCR not manually OFF may render a green bbox.
+ * with an available frame, valid bbox, and OCR not manually OFF may render a green bbox.
  */
 export function shouldRenderVisionBbox(
   event: Pick<
@@ -111,10 +111,114 @@ export function shouldRenderVisionBbox(
   if (!activeSession || ocrControl === "off" || !event || !event.bbox) {
     return false;
   }
+  if (!isValidNormalizedBbox(event.bbox)) {
+    return false;
+  }
   return (
     event.session_id === activeSession.sessionId &&
     event.target_revision === activeSession.targetRevision &&
     event.state === "locked" &&
     event.frame_available === true
   );
+}
+
+export interface VideoViewportImageLike {
+  src: string;
+  removeAttribute?: (name: string) => void;
+}
+
+export interface VideoViewportStageLike {
+  clientWidth: number;
+  clientHeight: number;
+}
+
+export interface MjpegVideoViewportOptions {
+  imgEl: VideoViewportImageLike;
+  stageEl: VideoViewportStageLike;
+  fallbackPaneEl?: VideoViewportStageLike;
+  onResize?: () => void;
+}
+
+/**
+ * Transport-agnostic MJPEG video viewport abstraction (ADR-003 §4, §7).
+ * Owns `<img>` stream attachment/teardown (`removeAttribute("src")` to avoid browser
+ * empty-src document refetches) and observes stage resize without per-frame DOM reflows.
+ */
+export class MjpegVideoViewport {
+  private readonly imgEl: VideoViewportImageLike;
+  private readonly stageEl: VideoViewportStageLike;
+  private readonly fallbackPaneEl?: VideoViewportStageLike;
+  private readonly onResize?: () => void;
+  private attached = false;
+  private observedWidth = 0;
+  private observedHeight = 0;
+  private resizeObserver: { disconnect(): void } | null = null;
+
+  constructor(opts: MjpegVideoViewportOptions) {
+    this.imgEl = opts.imgEl;
+    this.stageEl = opts.stageEl;
+    this.fallbackPaneEl = opts.fallbackPaneEl;
+    this.onResize = opts.onResize;
+
+    if (typeof ResizeObserver === "function") {
+      try {
+        const ro = new ResizeObserver((entries) => {
+          const rect = entries[0]?.contentRect;
+          if (rect && rect.width > 0 && rect.height > 0) {
+            this.observedWidth = rect.width;
+            this.observedHeight = rect.height;
+            this.onResize?.();
+          }
+        });
+        ro.observe(this.stageEl as unknown as Element);
+        this.resizeObserver = ro;
+      } catch {
+        this.resizeObserver = null;
+      }
+    }
+  }
+
+  isAttached(): boolean {
+    return this.attached;
+  }
+
+  attach(streamUrl: string): void {
+    if (!streamUrl) return;
+    this.attached = true;
+    this.imgEl.src = streamUrl;
+  }
+
+  detach(): void {
+    if (!this.attached && !this.imgEl.src) {
+      return;
+    }
+    this.attached = false;
+    if (typeof this.imgEl.removeAttribute === "function") {
+      this.imgEl.removeAttribute("src");
+    } else {
+      this.imgEl.src = "";
+    }
+  }
+
+  invalidateSize(): void {
+    this.observedWidth = 0;
+    this.observedHeight = 0;
+  }
+
+  getContainerSize(): ContainerDimensions {
+    if (this.observedWidth > 0 && this.observedHeight > 0) {
+      return { width: this.observedWidth, height: this.observedHeight };
+    }
+    const width = this.stageEl.clientWidth || this.fallbackPaneEl?.clientWidth || 0;
+    const height = this.stageEl.clientHeight || this.fallbackPaneEl?.clientHeight || 0;
+    return { width, height };
+  }
+
+  dispose(): void {
+    this.detach();
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+  }
 }

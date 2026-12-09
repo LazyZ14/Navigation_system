@@ -261,5 +261,67 @@ describe("GPS stale guidance", () => {
     expect(indicators.gps.label).toContain("GPS");
     expect(indicators.camera.label).toContain("摄像头");
     expect(indicators.ocr.label).toContain("OCR");
+
+    // Demo hides both video HUD and status indicators
+    const demo = createInitialAppState({ appMode: "demo" });
+    expect(deriveVideoHudModel(demo).visible).toBe(false);
+    expect(deriveSystemStatusIndicators(demo).visible).toBe(false);
+
+    // Low accuracy surfaces warning consistently on both top turn bar & video HUD
+    state = navigationReducer(state, {
+      type: "LIVE_GPS_UPDATED",
+      level: "low_accuracy",
+      accuracyM: 80,
+      ageMs: 100,
+      positionWgs84: ORIGIN,
+      headingDeg: 90,
+    });
+    expect(deriveTopTurnBarModel(state).secondaryText).toContain("定位精度偏低");
+    expect(deriveVideoHudModel(state).maneuverSecondary).toContain("定位精度偏低");
+
+    // Arrived + GPS unavailable preserves arrival headline while marking stale guidance
+    state = navigationReducer(state, { type: "NAVIGATION_ARRIVED" });
+    state = navigationReducer(state, {
+      type: "LIVE_GPS_UPDATED",
+      level: "unavailable",
+      accuracyM: null,
+      ageMs: 12000,
+      positionWgs84: null,
+      headingDeg: null,
+    });
+    const arrivedStaleBar = deriveTopTurnBarModel(state);
+    expect(arrivedStaleBar.isArrived).toBe(true);
+    expect(arrivedStaleBar.secondaryText).toContain("定位不可用");
+    const arrivedStaleHud = deriveVideoHudModel(state);
+    expect(arrivedStaleHud.isArrived).toBe(true);
+    expect(arrivedStaleHud.stale).toBe(true);
+
+    // Indicator tones for error/locked/off states
+    state = navigationReducer(state, { type: "CAMERA_STATE_CHANGED", state: "unavailable", error: "掉线" });
+    expect(deriveSystemStatusIndicators(state).camera.tone).toBe("error");
+    state = navigationReducer(state, { type: "CAMERA_STATE_CHANGED", state: "streaming" });
+    state = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "live-hud-1",
+      targetRevision: 1,
+      visionState: "locked",
+      frameAvailable: true,
+      bbox: { x1: 0.1, y1: 0.1, x2: 0.3, y2: 0.3 },
+      ocrActive: true,
+      ocrHealthy: true,
+    });
+    expect(deriveSystemStatusIndicators(state).ocr.tone).toBe("ok");
+    state = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      sessionId: "live-hud-1",
+      targetRevision: 1,
+      visionState: "lost",
+      frameAvailable: true,
+      ocrActive: true,
+      ocrHealthy: false,
+    });
+    expect(deriveSystemStatusIndicators(state).ocr.tone).toBe("error");
+    state = navigationReducer(state, { type: "SET_OCR_CONTROL", control: "off" });
+    expect(deriveSystemStatusIndicators(state).ocr.tone).toBe("muted");
   });
 });

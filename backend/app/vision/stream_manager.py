@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
+import math
+import re
 import threading
 import time
 from typing import Any, AsyncIterator, Callable, Literal, Optional
@@ -21,7 +24,27 @@ from app.vision.ocr_adapter import RapidOcrTextDetector
 from app.vision.pipeline import TargetPoiVisionPipeline
 from app.vision.stream_runner import _capture_metadata, _is_valid_frame, open_capture, parse_source
 
+logger = logging.getLogger(__name__)
+
 _VALID_ROTATIONS = (0, 90, 180, 270)
+_VALID_ROTATE_SETTINGS = frozenset({"auto", "0", "90", "180", "270"})
+_CREDENTIAL_URL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@]+@)?([^\s/]+)")
+
+
+class VisionCapacityError(RuntimeError):
+    """Raised when active MJPEG or WebSocket vision client limit is reached."""
+
+
+def _scrub_error_detail(detail: object) -> str:
+    text = str(detail)
+    return _CREDENTIAL_URL_RE.sub(r"\1[redacted]", text)
+
+
+def _require_finite(name: str, value: float) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"{name} must be a finite number")
+    return parsed
 
 
 def _default_utc_now() -> str:
@@ -70,6 +93,10 @@ class VisionStreamManager:
         max_read_failures: int = 3,
         reconnect_base_delay_s: float = 0.5,
         reconnect_max_delay_s: float = 5.0,
+        ocr_retry_base_delay_s: float = 0.2,
+        ocr_retry_max_delay_s: float = 5.0,
+        max_mjpeg_clients: int = 4,
+        max_ws_subscribers: int = 8,
         timeout_ms: int = 5000,
         vision_config: VisionConfig | None = None,
         capture_factory: Callable[[int | str], Any] | None = None,
@@ -79,17 +106,31 @@ class VisionStreamManager:
         clock: Callable[[], float] = time.monotonic,
         utc_now: Callable[[], str] = _default_utc_now,
     ) -> None:
+        normalized_rotate = str(rotate).strip().lower()
+        if normalized_rotate not in _VALID_ROTATE_SETTINGS:
+            raise ValueError(f"Unsupported rotate value: {rotate!r}")
+
         self._raw_source = source
-        self._rotate = rotate
-        self._target_fps = max(1.0, float(target_fps))
-        self._jpeg_quality = int(jpeg_quality)
-        self._prewarm_idle_ttl_s = max(0.01, float(prewarm_idle_ttl_s))
-        self._ocr_auto_enter_m = float(ocr_auto_enter_m)
-        self._ocr_auto_exit_m = max(float(ocr_auto_exit_m), float(ocr_auto_enter_m))
+        self._rotate = normalized_rotate
+        self._target_fps = max(1.0, min(60.0, _require_finite("target_fps", target_fps)))
+        self._jpeg_quality = max(10, min(100, int(jpeg_quality)))
+        self._prewarm_idle_ttl_s = max(0.01, _require_finite("prewarm_idle_ttl_s", prewarm_idle_ttl_s))
+        self._ocr_auto_enter_m = max(0.0, _require_finite("ocr_auto_enter_m", ocr_auto_enter_m))
+        self._ocr_auto_exit_m = max(self._ocr_auto_enter_m, _require_finite("ocr_auto_exit_m", ocr_auto_exit_m))
         self._max_read_failures = max(1, int(max_read_failures))
-        self._reconnect_base_delay_s = max(0.01, float(reconnect_base_delay_s))
-        self._reconnect_max_delay_s = max(self._reconnect_base_delay_s, float(reconnect_max_delay_s))
-        self._timeout_ms = int(timeout_ms)
+        self._reconnect_base_delay_s = max(0.01, _require_finite("reconnect_base_delay_s", reconnect_base_delay_s))
+        self._reconnect_max_delay_s = max(
+            self._reconnect_base_delay_s,
+            _require_finite("reconnect_max_delay_s", reconnect_max_delay_s),
+        )
+        self._ocr_retry_base_delay_s = max(0.01, _require_finite("ocr_retry_base_delay_s", ocr_retry_base_delay_s))
+        self._ocr_retry_max_delay_s = max(
+            self._ocr_retry_base_delay_s,
+            _require_finite("ocr_retry_max_delay_s", ocr_retry_max_delay_s),
+        )
+        self._max_mjpeg_clients = max(1, int(max_mjpeg_clients))
+        self._max_ws_subscribers = max(1, int(max_ws_subscribers))
+        self._timeout_ms = max(100, int(timeout_ms))
         self._vision_config = vision_config or VisionConfig()
 
         self._capture_factory = capture_factory or (lambda s: open_capture(s, self._timeout_ms))
@@ -101,11 +142,13 @@ class VisionStreamManager:
 
         self._lock = threading.RLock()
         self._op_lock = asyncio.Lock()
-        self._stop_event = threading.Event()
+        self._worker_stop_event: threading.Event | None = None
         self._worker_thread: threading.Thread | None = None
+        self._previous_workers: list[threading.Thread] = []
 
-        self._detector: TextDetector | None = None
-        self._pipeline: TargetPoiVisionPipeline | None = None
+        # Exclusively owned by worker thread (never touched on event loop).
+        self._worker_detector: TextDetector | None = None
+        self._worker_pipeline: TargetPoiVisionPipeline | None = None
 
         self._camera_state: CameraLifecycleState = CameraLifecycleState.OFF
         self._ocr_control: OcrControlMode = OcrControlMode.AUTO
@@ -115,6 +158,10 @@ class VisionStreamManager:
         self._session_id: str | None = None
         self._target_revision: int = 0
         self._target: TargetPoi | None = None
+        self._pipeline_generation: int = 0
+        self._event_epoch: int = 0
+        self._last_remaining_distance_m: float | None = None
+        self._last_gps_health: GpsHealthLevel = GpsHealthLevel.UNAVAILABLE
 
         self._frame_index: int = 0
         self._frame_width: int = 0
@@ -140,15 +187,15 @@ class VisionStreamManager:
             return None
         return parse_source(raw)
 
-    def _ensure_pipeline_locked(self) -> TargetPoiVisionPipeline:
-        if self._detector is None:
-            self._detector = self._detector_factory()
-        if self._pipeline is None:
-            self._pipeline = TargetPoiVisionPipeline(
-                detector=self._detector,
+    def _ensure_worker_pipeline(self) -> TargetPoiVisionPipeline:
+        if self._worker_detector is None:
+            self._worker_detector = self._detector_factory()
+        if self._worker_pipeline is None:
+            self._worker_pipeline = TargetPoiVisionPipeline(
+                detector=self._worker_detector,
                 config=self._vision_config,
             )
-        return self._pipeline
+        return self._worker_pipeline
 
     def _compute_ocr_active_locked(
         self,
@@ -161,8 +208,12 @@ class VisionStreamManager:
             return True
         if gps_health == GpsHealthLevel.UNAVAILABLE:
             return False
-        if remaining_distance_m is None:
+        if remaining_distance_m is None or not math.isfinite(remaining_distance_m):
             return False
+        if gps_health == GpsHealthLevel.LOW_ACCURACY:
+            if remaining_distance_m >= self._ocr_auto_exit_m:
+                return False
+            return self._ocr_active
         if remaining_distance_m <= self._ocr_auto_enter_m:
             return True
         if remaining_distance_m >= self._ocr_auto_exit_m:
@@ -202,12 +253,27 @@ class VisionStreamManager:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[VisionStreamEvent] = asyncio.Queue(maxsize=32)
         with self._lock:
+            if len(self._subscribers) >= self._max_ws_subscribers:
+                raise VisionCapacityError("WebSocket vision subscriber limit reached")
             self._subscribers[queue] = loop
         return queue
 
     def unsubscribe_events(self, queue: asyncio.Queue[VisionStreamEvent]) -> None:
         with self._lock:
             self._subscribers.pop(queue, None)
+
+    def acquire_mjpeg_waiter(self) -> asyncio.Event:
+        loop = asyncio.get_running_loop()
+        wake_event = asyncio.Event()
+        with self._lock:
+            if len(self._frame_waiters) >= self._max_mjpeg_clients:
+                raise VisionCapacityError("MJPEG client limit reached")
+            self._frame_waiters[wake_event] = loop
+        return wake_event
+
+    def release_mjpeg_waiter(self, wake_event: asyncio.Event) -> None:
+        with self._lock:
+            self._frame_waiters.pop(wake_event, None)
 
     @staticmethod
     def _enqueue_drop_oldest(queue: asyncio.Queue[VisionStreamEvent], event: VisionStreamEvent) -> None:
@@ -221,6 +287,17 @@ class VisionStreamManager:
         except asyncio.QueueFull:
             pass
 
+    def _enqueue_if_current(
+        self,
+        epoch: int,
+        queue: asyncio.Queue[VisionStreamEvent],
+        event: VisionStreamEvent,
+    ) -> None:
+        with self._lock:
+            if epoch != self._event_epoch or queue not in self._subscribers:
+                return
+        self._enqueue_drop_oldest(queue, event)
+
     @staticmethod
     def _drain_queue(queue: asyncio.Queue[VisionStreamEvent]) -> None:
         while True:
@@ -230,6 +307,7 @@ class VisionStreamManager:
                 break
 
     def _flush_subscribers_locked(self) -> None:
+        self._event_epoch += 1
         items = list(self._subscribers.items())
         for queue, loop in items:
             if loop.is_closed():
@@ -245,6 +323,7 @@ class VisionStreamManager:
 
     def _publish_event_locked(self, event: VisionStreamEvent) -> None:
         self._latest_event = event
+        epoch = self._event_epoch
         items = list(self._subscribers.items())
         for queue, loop in items:
             if loop.is_closed():
@@ -256,7 +335,7 @@ class VisionStreamManager:
             if running is loop:
                 self._enqueue_drop_oldest(queue, event)
             else:
-                loop.call_soon_threadsafe(self._enqueue_drop_oldest, queue, event)
+                loop.call_soon_threadsafe(self._enqueue_if_current, epoch, queue, event)
 
     def _notify_frame_waiters_locked(self) -> None:
         for ev, loop in list(self._frame_waiters.items()):
@@ -271,35 +350,73 @@ class VisionStreamManager:
             else:
                 loop.call_soon_threadsafe(ev.set)
 
+    def _has_active_worker_locked(self) -> bool:
+        return (
+            self._worker_thread is not None
+            and self._worker_thread.is_alive()
+            and self._worker_stop_event is not None
+            and not self._worker_stop_event.is_set()
+        )
+
     def _start_worker_locked(self) -> None:
-        if self._worker_thread is not None and self._worker_thread.is_alive():
+        self._previous_workers = [t for t in self._previous_workers if t.is_alive()]
+        if self._has_active_worker_locked():
             return
-        self._stop_event.clear()
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            if self._worker_stop_event is not None:
+                self._worker_stop_event.set()
+            self._previous_workers.append(self._worker_thread)
+
+        stop_event = threading.Event()
+        self._worker_stop_event = stop_event
         self._stream_started_at = self._clock()
-        self._worker_thread = threading.Thread(
+        thread = threading.Thread(
             target=self._capture_loop,
+            args=(stop_event,),
             name="vision-stream-worker",
             daemon=True,
         )
-        self._worker_thread.start()
+        self._worker_thread = thread
+        thread.start()
 
     def _stop_worker(self) -> None:
-        self._stop_event.set()
         with self._lock:
+            stop_event = self._worker_stop_event
             thread = self._worker_thread
+            prev_workers = list(self._previous_workers)
+            if stop_event is not None:
+                stop_event.set()
             self._worker_thread = None
+            self._worker_stop_event = None
             self._notify_frame_waiters_locked()
-        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
+
+        current = threading.current_thread()
+        if thread is not None and thread is not current and thread.is_alive():
             thread.join(timeout=2.0)
+            if thread.is_alive():
+                with self._lock:
+                    self._previous_workers.append(thread)
+
+        for prev in prev_workers:
+            if prev is not current and prev.is_alive():
+                prev.join(timeout=0.5)
+
+        with self._lock:
+            self._previous_workers = [t for t in self._previous_workers if t.is_alive()]
 
     def _emit_synthetic_state_event_locked(
         self,
         *,
         state: VisionState,
-        frame_available: bool = True,
+        frame_available: bool | None = None,
     ) -> None:
         if not self._session_id:
             return
+        resolved_available = (
+            frame_available
+            if frame_available is not None
+            else (self._camera_state == CameraLifecycleState.STREAMING)
+        )
         ts_ms = max(0, int((self._clock() - self._stream_started_at) * 1000.0)) if self._stream_started_at else 0
         event = VisionStreamEvent(
             session_id=self._session_id,
@@ -314,7 +431,7 @@ class VisionStreamManager:
             frame_width=self._frame_width,
             frame_height=self._frame_height,
             rotation_applied_deg=self._rotation_applied_deg,
-            frame_available=frame_available,
+            frame_available=resolved_available,
             camera_state=self._camera_state,
             ocr_control=self._ocr_control,
             ocr_active=self._ocr_active,
@@ -325,16 +442,16 @@ class VisionStreamManager:
     async def prewarm(self) -> VisionStatusResponse:
         async with self._op_lock:
             with self._lock:
+                if self._session_id is not None:
+                    return self._build_status_locked()
+
                 if self._resolved_source() is None:
                     self._camera_state = CameraLifecycleState.UNAVAILABLE
                     self._error = "VISION_SOURCE not configured"
                     return self._build_status_locked()
 
                 self._error = None
-                if self._session_id is not None and self._camera_state == CameraLifecycleState.STREAMING:
-                    return self._build_status_locked()
-
-                if self._worker_thread is not None and self._worker_thread.is_alive():
+                if self._has_active_worker_locked():
                     self._prewarm_started_at = self._clock()
                     return self._build_status_locked()
 
@@ -366,13 +483,14 @@ class VisionStreamManager:
                 self._ocr_control = ocr_control
                 self._ocr_healthy = True
                 self._ocr_error = None
+                self._last_remaining_distance_m = None
+                self._last_gps_health = GpsHealthLevel.UNAVAILABLE
+                self._pipeline_generation += 1
 
-                pipeline = self._ensure_pipeline_locked()
-                pipeline.set_target(target)
-                self._vision_state = VisionState.SEARCHING if ocr_control == OcrControlMode.ON else VisionState.IDLE
                 self._ocr_active = ocr_control == OcrControlMode.ON
+                self._vision_state = VisionState.SEARCHING if self._ocr_active else VisionState.IDLE
 
-                if self._worker_thread is not None and self._worker_thread.is_alive():
+                if self._has_active_worker_locked():
                     if self._camera_state != CameraLifecycleState.UNAVAILABLE:
                         self._camera_state = CameraLifecycleState.STREAMING
                 else:
@@ -380,7 +498,7 @@ class VisionStreamManager:
                     self._start_worker_locked()
 
                 self._flush_subscribers_locked()
-                self._emit_synthetic_state_event_locked(state=self._vision_state, frame_available=True)
+                self._emit_synthetic_state_event_locked(state=self._vision_state)
                 return self._build_status_locked()
 
     async def update_target(
@@ -393,20 +511,17 @@ class VisionStreamManager:
             with self._lock:
                 if self._session_id != session_id:
                     return self._build_status_locked()
-                if target_revision < self._target_revision:
+                if target_revision <= self._target_revision:
                     return self._build_status_locked()
 
                 self._target_revision = target_revision
                 self._target = target
-                pipeline = self._ensure_pipeline_locked()
-                pipeline.set_target(target)
-                self._vision_state = (
-                    VisionState.IDLE
-                    if self._ocr_control == OcrControlMode.OFF
-                    else VisionState.SEARCHING
-                )
+                self._last_remaining_distance_m = None
+                self._pipeline_generation += 1
+                self._ocr_active = self._ocr_control == OcrControlMode.ON
+                self._vision_state = VisionState.SEARCHING if self._ocr_active else VisionState.IDLE
                 self._flush_subscribers_locked()
-                self._emit_synthetic_state_event_locked(state=self._vision_state, frame_available=True)
+                self._emit_synthetic_state_event_locked(state=self._vision_state)
                 return self._build_status_locked()
 
     async def set_ocr_control(
@@ -419,25 +534,35 @@ class VisionStreamManager:
     ) -> VisionStatusResponse:
         async with self._op_lock:
             with self._lock:
-                if session_id is not None and self._session_id is not None and session_id != self._session_id:
+                if session_id is not None and self._session_id != session_id:
                     return self._build_status_locked()
 
+                if remaining_distance_m is not None and math.isfinite(remaining_distance_m):
+                    self._last_remaining_distance_m = max(0.0, float(remaining_distance_m))
+                if gps_health is not None:
+                    self._last_gps_health = gps_health
+
+                prev_active = self._ocr_active
                 self._ocr_control = control
-                if control == OcrControlMode.OFF:
-                    self._ocr_active = False
+                next_active = self._compute_ocr_active_locked(
+                    self._last_remaining_distance_m,
+                    self._last_gps_health,
+                )
+                self._ocr_active = next_active
+
+                if control == OcrControlMode.OFF or (prev_active and not next_active):
+                    self._pipeline_generation += 1
                     self._vision_state = VisionState.IDLE
-                    if self._pipeline is not None and self._target is not None:
-                        self._pipeline.set_target(self._target)
                     self._flush_subscribers_locked()
-                    self._emit_synthetic_state_event_locked(state=VisionState.IDLE, frame_available=True)
+                    self._emit_synthetic_state_event_locked(state=VisionState.IDLE)
+                elif next_active and self._target is not None:
+                    if not prev_active:
+                        self._pipeline_generation += 1
+                    self._vision_state = VisionState.SEARCHING
+                    if not prev_active:
+                        self._emit_synthetic_state_event_locked(state=VisionState.SEARCHING)
                 else:
-                    effective_gps = gps_health if gps_health is not None else GpsHealthLevel.NORMAL
-                    self._ocr_active = self._compute_ocr_active_locked(remaining_distance_m, effective_gps)
-                    if self._ocr_active and self._target is not None:
-                        self._ensure_pipeline_locked().set_target(self._target)
-                        self._vision_state = VisionState.SEARCHING
-                    else:
-                        self._vision_state = VisionState.IDLE
+                    self._vision_state = VisionState.IDLE
                 return self._build_status_locked()
 
     async def update_nav_context(
@@ -451,39 +576,58 @@ class VisionStreamManager:
                 if self._session_id != session_id:
                     return self._build_status_locked()
 
+                self._last_gps_health = gps_health
+                self._last_remaining_distance_m = (
+                    max(0.0, float(remaining_distance_m))
+                    if remaining_distance_m is not None and math.isfinite(remaining_distance_m)
+                    else None
+                )
+
                 prev_active = self._ocr_active
-                next_active = self._compute_ocr_active_locked(remaining_distance_m, gps_health)
+                next_active = self._compute_ocr_active_locked(
+                    self._last_remaining_distance_m,
+                    self._last_gps_health,
+                )
                 self._ocr_active = next_active
 
                 if prev_active and not next_active:
+                    self._pipeline_generation += 1
                     self._vision_state = VisionState.IDLE
-                    if self._pipeline is not None and self._target is not None:
-                        self._pipeline.set_target(self._target)
-                    self._emit_synthetic_state_event_locked(state=VisionState.IDLE, frame_available=True)
+                    self._flush_subscribers_locked()
+                    self._emit_synthetic_state_event_locked(state=VisionState.IDLE)
                 elif not prev_active and next_active and self._target is not None:
-                    self._ensure_pipeline_locked().set_target(self._target)
+                    self._pipeline_generation += 1
                     self._vision_state = VisionState.SEARCHING
+                    self._emit_synthetic_state_event_locked(state=VisionState.SEARCHING)
                 return self._build_status_locked()
 
     async def release(self, session_id: str | None = None) -> VisionStatusResponse:
         async with self._op_lock:
             with self._lock:
-                if session_id is not None and self._session_id is not None and session_id != self._session_id:
+                if session_id is not None and self._session_id != session_id:
                     return self._build_status_locked()
-            self._stop_worker()
+            await asyncio.to_thread(self._stop_worker)
             with self._lock:
-                self._reset_session_locked()
+                self._reset_session_locked(emit_terminal=True)
                 return self._build_status_locked()
 
-    def _reset_session_locked(self) -> None:
+    def _reset_session_locked(self, *, emit_terminal: bool = False) -> None:
+        had_session = self._session_id is not None
         self._camera_state = CameraLifecycleState.OFF
         self._ocr_control = OcrControlMode.AUTO
         self._ocr_active = False
         self._ocr_healthy = True
         self._vision_state = VisionState.IDLE
+        self._pipeline_generation += 1
+        self._flush_subscribers_locked()
+        if emit_terminal and had_session:
+            self._emit_synthetic_state_event_locked(state=VisionState.IDLE, frame_available=False)
+
         self._session_id = None
         self._target_revision = 0
         self._target = None
+        self._last_remaining_distance_m = None
+        self._last_gps_health = GpsHealthLevel.UNAVAILABLE
         self._frame_index = 0
         self._frame_width = 0
         self._frame_height = 0
@@ -493,67 +637,94 @@ class VisionStreamManager:
         self._prewarm_started_at = None
         self._latest_jpeg = None
         self._latest_event = None
-        if self._pipeline is not None:
-            self._pipeline.clear_target()
-        self._flush_subscribers_locked()
         self._notify_frame_waiters_locked()
 
     def _open_capture_safe(self, source: int | str) -> tuple[Any | None, float, int]:
+        capture: Any | None = None
         try:
             capture = self._capture_factory(source)
+            if capture is None or not capture.isOpened():
+                if capture is not None:
+                    try:
+                        capture.release()
+                    except Exception:
+                        pass
+                return None, self._target_fps, 0
+            fps, rotate_deg = _capture_metadata(capture, self._rotate)
         except Exception as exc:
-            with self._lock:
-                self._error = str(exc)
-            return None, self._target_fps, 0
-        if capture is None or not capture.isOpened():
+            logger.warning("Vision capture open failed: %s", _scrub_error_detail(exc))
             if capture is not None:
                 try:
                     capture.release()
                 except Exception:
                     pass
+            with self._lock:
+                self._error = "无法打开摄像头视频源"
             return None, self._target_fps, 0
-        fps, rotate_deg = _capture_metadata(capture, self._rotate)
+
         if rotate_deg not in _VALID_ROTATIONS:
             rotate_deg = 0
         return capture, fps, rotate_deg
 
-    def _capture_loop(self) -> None:
+    def _wait_previous_workers(self, stop_event: threading.Event) -> None:
+        with self._lock:
+            prev = list(self._previous_workers)
+        for thread in prev:
+            while thread.is_alive() and not stop_event.is_set():
+                thread.join(timeout=0.05)
+
+    def _capture_loop(self, stop_event: threading.Event) -> None:
         source = self._resolved_source()
         if source is None:
             with self._lock:
-                self._camera_state = CameraLifecycleState.UNAVAILABLE
-                self._error = "VISION_SOURCE not configured"
-                self._notify_frame_waiters_locked()
+                if not stop_event.is_set():
+                    self._camera_state = CameraLifecycleState.UNAVAILABLE
+                    self._error = "VISION_SOURCE not configured"
+                    self._notify_frame_waiters_locked()
             return
+
+        self._wait_previous_workers(stop_event)
 
         capture: Any | None = None
         rotate_deg = 0
         reconnect_delay = self._reconnect_base_delay_s
         consecutive_failures = 0
         frame_interval = 1.0 / self._target_fps
+        local_pipeline_gen = -1
+        ocr_retry_delay = self._ocr_retry_base_delay_s
+        ocr_next_retry_at = 0.0
 
         try:
-            while not self._stop_event.is_set():
+            while not stop_event.is_set():
                 with self._lock:
+                    if stop_event.is_set():
+                        break
                     if (
                         self._session_id is None
-                        and self._camera_state == CameraLifecycleState.PREWARMING
                         and self._prewarm_started_at is not None
                         and (self._clock() - self._prewarm_started_at) >= self._prewarm_idle_ttl_s
                     ):
-                        self._reset_session_locked()
+                        stop_event.set()
+                        if self._worker_thread is threading.current_thread():
+                            self._worker_thread = None
+                            self._worker_stop_event = None
+                        self._reset_session_locked(emit_terminal=False)
                         break
 
                 if capture is None:
                     capture, _fps, rotate_deg = self._open_capture_safe(source)
+                    if stop_event.is_set():
+                        break
                     if capture is None:
                         with self._lock:
+                            if stop_event.is_set():
+                                break
                             self._camera_state = CameraLifecycleState.UNAVAILABLE
                             self._error = self._error or "无法打开摄像头视频源"
                             self._latest_jpeg = None
                             self._emit_synthetic_state_event_locked(state=VisionState.LOST, frame_available=False)
                             self._notify_frame_waiters_locked()
-                        self._stop_event.wait(reconnect_delay)
+                        stop_event.wait(reconnect_delay)
                         reconnect_delay = min(self._reconnect_max_delay_s, reconnect_delay * 2.0)
                         continue
                     reconnect_delay = self._reconnect_base_delay_s
@@ -565,6 +736,9 @@ class VisionStreamManager:
                 except Exception:
                     ok, frame = False, None
 
+                if stop_event.is_set():
+                    break
+
                 if not ok or not _is_valid_frame(frame):
                     consecutive_failures += 1
                     if consecutive_failures >= self._max_read_failures:
@@ -574,27 +748,38 @@ class VisionStreamManager:
                             pass
                         capture = None
                         with self._lock:
+                            if stop_event.is_set():
+                                break
                             self._camera_state = CameraLifecycleState.UNAVAILABLE
                             self._error = "摄像头读取中断，正在重连..."
                             self._latest_jpeg = None
                             self._emit_synthetic_state_event_locked(state=VisionState.LOST, frame_available=False)
                             self._notify_frame_waiters_locked()
-                        self._stop_event.wait(reconnect_delay)
+                        stop_event.wait(reconnect_delay)
                         reconnect_delay = min(self._reconnect_max_delay_s, reconnect_delay * 2.0)
                     continue
 
                 consecutive_failures = 0
-                if rotate_deg != 0:
-                    frame = self._rotate_fn(frame, rotate_deg)
-
-                fh, fw = int(frame.shape[0]), int(frame.shape[1])
-                jpeg = self._jpeg_encoder(frame, self._jpeg_quality)
+                try:
+                    if rotate_deg != 0:
+                        frame = self._rotate_fn(frame, rotate_deg)
+                    fh, fw = int(frame.shape[0]), int(frame.shape[1])
+                    jpeg = self._jpeg_encoder(frame, self._jpeg_quality)
+                except Exception as exc:
+                    logger.warning("Vision frame processing error: %s", _scrub_error_detail(exc))
+                    consecutive_failures += 1
+                    continue
 
                 with self._lock:
+                    if stop_event.is_set():
+                        break
                     self._error = None
                     was_unavailable = self._camera_state == CameraLifecycleState.UNAVAILABLE
                     if self._session_id is not None:
                         self._camera_state = CameraLifecycleState.STREAMING
+                    elif was_unavailable:
+                        self._camera_state = CameraLifecycleState.PREWARMING
+
                     self._frame_width = fw
                     self._frame_height = fh
                     self._rotation_applied_deg = rotate_deg  # type: ignore[assignment]
@@ -608,72 +793,116 @@ class VisionStreamManager:
                     target = self._target
                     ocr_control = self._ocr_control
                     ocr_active = self._ocr_active
+                    pipeline_gen = self._pipeline_generation
                     idx = self._frame_index
                     self._frame_index += 1
-                    if was_unavailable and session_id is not None and not (target is not None and ocr_active and ocr_control != OcrControlMode.OFF):
+                    if (
+                        was_unavailable
+                        and session_id is not None
+                        and not (target is not None and ocr_active and ocr_control != OcrControlMode.OFF)
+                    ):
                         self._emit_synthetic_state_event_locked(state=self._vision_state, frame_available=True)
 
                 if session_id is not None and target is not None and ocr_active and ocr_control != OcrControlMode.OFF:
-                    ts_ms = max(0, int((self._clock() - self._stream_started_at) * 1000.0))
-                    try:
-                        with self._lock:
-                            pipeline = self._ensure_pipeline_locked()
-                            if (
-                                self._session_id != session_id
-                                or self._target_revision != target_rev
-                                or not self._ocr_active
-                            ):
-                                continue
+                    now = self._clock()
+                    if local_pipeline_gen != pipeline_gen:
+                        pipeline = self._ensure_worker_pipeline()
+                        pipeline.set_target(target)
+                        local_pipeline_gen = pipeline_gen
+                        ocr_retry_delay = self._ocr_retry_base_delay_s
+                        ocr_next_retry_at = 0.0
+
+                    if now >= ocr_next_retry_at:
+                        ts_ms = max(0, int((now - self._stream_started_at) * 1000.0))
+                        try:
+                            pipeline = self._ensure_worker_pipeline()
                             frame_event = pipeline.process_frame(frame=frame, frame_index=idx, timestamp_ms=ts_ms)
                             if frame_event.ocr_ran:
-                                self._ocr_healthy = True
-                                self._ocr_error = None
-                            self._vision_state = frame_event.state
-                            stream_event = VisionStreamEvent(
-                                session_id=session_id,
-                                target_revision=target_rev,
-                                frame_index=idx,
-                                timestamp_ms=ts_ms,
-                                captured_at=self._utc_now(),
-                                state=frame_event.state,
-                                target_poi_id=frame_event.target_poi_id,
-                                target_name=frame_event.target_name,
-                                bbox=frame_event.bbox,
-                                frame_width=fw,
-                                frame_height=fh,
-                                rotation_applied_deg=rotate_deg,  # type: ignore[arg-type]
-                                frame_available=True,
-                                camera_state=self._camera_state,
-                                ocr_control=ocr_control,
-                                ocr_active=ocr_active,
-                                ocr_healthy=self._ocr_healthy,
-                            )
-                            self._publish_event_locked(stream_event)
-                    except Exception as exc:
-                        with self._lock:
-                            self._ocr_healthy = False
-                            self._ocr_error = str(exc)
-                            self._vision_state = VisionState.LOST
-                            if self._pipeline is not None and self._target is not None:
-                                self._pipeline.set_target(self._target)
-                            self._emit_synthetic_state_event_locked(state=VisionState.LOST, frame_available=True)
+                                ocr_retry_delay = self._ocr_retry_base_delay_s
+                                ocr_next_retry_at = 0.0
+                            with self._lock:
+                                if (
+                                    stop_event.is_set()
+                                    or self._session_id != session_id
+                                    or self._target_revision != target_rev
+                                    or self._pipeline_generation != pipeline_gen
+                                    or not self._ocr_active
+                                    or self._ocr_control == OcrControlMode.OFF
+                                ):
+                                    continue
+                                if frame_event.ocr_ran:
+                                    self._ocr_healthy = True
+                                    self._ocr_error = None
+                                self._vision_state = frame_event.state
+                                stream_event = VisionStreamEvent(
+                                    session_id=session_id,
+                                    target_revision=target_rev,
+                                    frame_index=idx,
+                                    timestamp_ms=ts_ms,
+                                    captured_at=self._utc_now(),
+                                    state=frame_event.state,
+                                    target_poi_id=frame_event.target_poi_id,
+                                    target_name=frame_event.target_name,
+                                    bbox=frame_event.bbox,
+                                    frame_width=fw,
+                                    frame_height=fh,
+                                    rotation_applied_deg=rotate_deg,  # type: ignore[arg-type]
+                                    frame_available=True,
+                                    camera_state=self._camera_state,
+                                    ocr_control=self._ocr_control,
+                                    ocr_active=self._ocr_active,
+                                    ocr_healthy=self._ocr_healthy,
+                                )
+                                self._publish_event_locked(stream_event)
+                        except Exception as exc:
+                            logger.warning("Vision OCR execution failed: %s", _scrub_error_detail(exc))
+                            ocr_next_retry_at = self._clock() + ocr_retry_delay
+                            ocr_retry_delay = min(self._ocr_retry_max_delay_s, ocr_retry_delay * 2.0)
+                            if self._worker_pipeline is not None:
+                                self._worker_pipeline.set_target(target)
+                            with self._lock:
+                                if (
+                                    not stop_event.is_set()
+                                    and self._session_id == session_id
+                                    and self._target_revision == target_rev
+                                    and self._pipeline_generation == pipeline_gen
+                                    and self._ocr_active
+                                    and self._ocr_control != OcrControlMode.OFF
+                                ):
+                                    self._ocr_healthy = False
+                                    self._ocr_error = "OCR 推理服务异常"
+                                    self._vision_state = VisionState.LOST
+                                    self._emit_synthetic_state_event_locked(
+                                        state=VisionState.LOST,
+                                        frame_available=True,
+                                    )
 
                 elapsed = self._clock() - loop_t0
                 sleep_s = frame_interval - elapsed
                 if sleep_s > 0:
-                    self._stop_event.wait(sleep_s)
+                    stop_event.wait(sleep_s)
         finally:
             if capture is not None:
                 try:
                     capture.release()
                 except Exception:
                     pass
+            with self._lock:
+                if self._worker_thread is threading.current_thread():
+                    self._worker_thread = None
+                    self._worker_stop_event = None
+                if not stop_event.is_set() and self._camera_state != CameraLifecycleState.OFF:
+                    self._camera_state = CameraLifecycleState.UNAVAILABLE
+                    self._error = self._error or "摄像头采集异常停止"
+                    self._latest_jpeg = None
+                    self._emit_synthetic_state_event_locked(state=VisionState.LOST, frame_available=False)
+                self._notify_frame_waiters_locked()
 
-    async def iter_mjpeg_chunks(self) -> AsyncIterator[bytes]:
-        loop = asyncio.get_running_loop()
-        wake_event = asyncio.Event()
-        with self._lock:
-            self._frame_waiters[wake_event] = loop
+    async def iter_mjpeg_chunks(
+        self,
+        pre_registered_waiter: asyncio.Event | None = None,
+    ) -> AsyncIterator[bytes]:
+        wake_event = pre_registered_waiter if pre_registered_waiter is not None else self.acquire_mjpeg_waiter()
         last_seq = -1
         try:
             while True:
@@ -695,5 +924,4 @@ class VisionStreamManager:
                     continue
                 await wake_event.wait()
         finally:
-            with self._lock:
-                self._frame_waiters.pop(wake_event, None)
+            self.release_mjpeg_waiter(wake_event)
