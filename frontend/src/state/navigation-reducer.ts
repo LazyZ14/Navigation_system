@@ -365,6 +365,16 @@ export function navigationReducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "RESTORE_NAVIGATION": {
+      const clean = createInitialAppState({appMode: action.mode, voiceGuidanceEnabled: state.voiceGuidance.enabled, splitRatio: state.layout.splitRatio});
+      return {
+        ...clean, lifecycle: action.arrived ? "arrived_nearby" : "navigating",
+        activeSession: action.session, demoPlayback: action.demoPlayback,
+        layout: {...clean.layout, viewMode: action.mode === "live" ? "live_split" : "single_map", drawer: "collapsed"},
+        ocr: {...clean.ocr, control: action.ocrControl},
+      };
+    }
+
     case "START_NAVIGATION": {
       if (isNavigationActive(state)) {
         return state;

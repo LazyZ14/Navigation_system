@@ -196,6 +196,7 @@ export interface VisionEventFence {
 }
 
 export type Action =
+  | { type: "RESTORE_NAVIGATION"; mode: AppMode; session: ActiveSessionSlice; demoPlayback: DemoPlaybackSlice; ocrControl: OcrControlMode; arrived: boolean }
   | { type: "SET_APP_MODE"; mode: AppMode }
   | { type: "SET_SEARCH_INPUT_MODE"; inputMode: "text" | "voice" }
   | { type: "SEARCH_STARTED"; query: string; requestToken: number }
@@ -314,66 +315,3 @@ export const noopCameraPort: CameraPort = {
   startEventStream: () => {},
   stopEventStream: () => {},
 };
-
-/**
- * Port interface for authoritative Navigation Session repository (WGS-84 only).
- * Uses an in-memory adapter until HTTP session persistence lands in Phase 4.
- */
-export type NavigationProgress = Pick<ActiveSessionSlice, "remainingDistanceM" | "etaSeconds" | "maneuver" | "arrivedNoticeVisible">;
-
-export interface NavigationSessionRecord {
-  progress?: NavigationProgress;
-  sessionId: string;
-  revision: number;
-  targetRevision: number;
-  mode: AppMode;
-  destination: PoiDestination;
-  routeId: string;
-}
-
-export interface NavigationSessionRepository {
-  createSession(record: Omit<NavigationSessionRecord, "revision">): Promise<NavigationSessionRecord>;
-  updateRoute(
-    sessionId: string,
-    destination: PoiDestination,
-    routeId: string,
-    targetRevision: number,
-  ): Promise<NavigationSessionRecord | null>;
-  updateProgress(sessionId: string, progress: NavigationProgress): Promise<void>;
-  endSession(sessionId: string): Promise<void>;
-  getActiveSession(): Promise<NavigationSessionRecord | null>;
-}
-
-export function createInMemorySessionRepository(): NavigationSessionRepository {
-  let active: NavigationSessionRecord | null = null;
-  return {
-    async createSession(record) {
-      active = { ...record, revision: 1 };
-      return { ...active };
-    },
-    async updateRoute(sessionId, destination, routeId, targetRevision) {
-      if (!active || active.sessionId !== sessionId) return null;
-      active = {
-        ...active,
-        destination,
-        routeId,
-        targetRevision,
-        progress: undefined,
-        revision: active.revision + 1,
-      };
-      return { ...active };
-    },
-    async updateProgress(sessionId, progress) {
-      if (!active || active.sessionId !== sessionId) return;
-      active = { ...active, progress: { ...progress }, revision: active.revision + 1 };
-    },
-    async endSession(sessionId) {
-      if (active && active.sessionId === sessionId) {
-        active = null;
-      }
-    },
-    async getActiveSession() {
-      return active ? { ...active } : null;
-    },
-  };
-}

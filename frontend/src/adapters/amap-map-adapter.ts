@@ -1,3 +1,5 @@
+import type { IndexedAmapRoute } from "../amap-route-matcher";
+import type { StoredRoute } from "./navigation-session-repository";
 import { gcj02ToWgs84, wgs84ToGcj02 } from "../coord-transform";
 import type { Gcj02Position, Wgs84Position } from "../state/navigation-types";
 import { escapeHtml } from "../state/ui-helpers";
@@ -82,6 +84,13 @@ export class AmapMapAdapter {
       pageIndex: 1,
       city: "全国",
     });
+  }
+
+  dispose(): void {
+    try { this.map?.destroy?.(); } finally {
+      this.map = null; this.AMap = null;
+      this.driving = null; this.placeSearch = null; this.geolocation = null;
+    }
   }
 
   isMounted(): boolean {
@@ -394,4 +403,23 @@ export class AmapMapAdapter {
     if (!this.geolocation) return;
     this.geolocation.getCurrentPosition(callback);
   }
+}
+
+
+export function persistRoute(route: IndexedAmapRoute): StoredRoute {
+  return {
+    path: route.path.map(p => { const wgs = fromAmapGcj02({...p, crs: "GCJ-02"}); return {lat: wgs.lat, lon: wgs.lon}; }),
+    steps: route.steps.map(s => ({index: s.index, instruction: s.instruction, start_distance_m: s.startDistanceM, end_distance_m: s.endDistanceM})),
+    total_distance_m: route.totalDistanceM,
+    total_duration_s: route.totalDurationS,
+  };
+}
+
+export function restoreRoute(route: StoredRoute): IndexedAmapRoute {
+  return {
+    path: route.path.map(p => toAmapGcj02(p)),
+    steps: route.steps.map(s => ({index: s.index, instruction: s.instruction, startDistanceM: s.start_distance_m, endDistanceM: s.end_distance_m})),
+    totalDistanceM: route.total_distance_m,
+    totalDurationS: route.total_duration_s,
+  };
 }

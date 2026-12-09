@@ -170,3 +170,33 @@ describe("amap dual-mode UI & transport helpers", () => {
     expect(guard.acceptOrCleanupStale(tokenNew, clearOverlay)).toBe(true);
   });
 });
+
+it('discards a latest-fix HTTP response from a superseded socket', async () => {
+  vi.useFakeTimers(); FakeWebSocket.instances = [];
+  let resolveLatest!: (body: any) => void;
+  const received = vi.fn();
+  const client = new LiveGpsStreamClient({wsUrl: 'ws://test', latestUrl: '/latest', onFix: received, onHeartbeat() {}, onReconnect: async () => {},
+    createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket,
+    fetchImpl: vi.fn(() => new Promise(resolve => { resolveLatest = resolve; })) as any});
+  try {
+    client.start(); FakeWebSocket.instances[0].onopen?.(); await Promise.resolve(); await Promise.resolve();
+    FakeWebSocket.instances[0].onclose?.();
+    resolveLatest({ok: true, json: async () => ({active: true, age_ms: 0, fix: SAMPLE_FIX})});
+    await Promise.resolve(); await Promise.resolve();
+    expect(received).not.toHaveBeenCalled();
+  } finally {client.stop(); vi.clearAllTimers(); vi.useRealTimers();}
+});
+it('includes HTTP response latency in the latest-fix age', async () => {
+  vi.useFakeTimers(); FakeWebSocket.instances = [];
+  let resolveLatest!: (body: any) => void;
+  const received = vi.fn();
+  const client = new LiveGpsStreamClient({wsUrl: 'ws://test', latestUrl: '/latest', onFix: received, onHeartbeat() {},
+    createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket,
+    fetchImpl: vi.fn(() => new Promise(resolve => { resolveLatest = resolve; })) as any});
+  try {
+    client.start(); vi.advanceTimersByTime(12000);
+    resolveLatest({ok: true, json: async () => ({active: true, age_ms: 50, fix: SAMPLE_FIX})});
+    await Promise.resolve(); await Promise.resolve();
+    expect(received.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(12050);
+  } finally {client.stop(); vi.clearAllTimers(); vi.useRealTimers();}
+});

@@ -354,3 +354,35 @@ describe("AmapLiveController", () => {
     expect(snapshots[snapshots.length - 1].gpsHealth).toBe("unavailable");
   });
 });
+
+it('manual reroute retry cannot bypass cooldown, missing GPS, or duplicate an in-flight replan', async () => {
+  const recalc = vi.fn(async () => null);
+  const controller = new AmapLiveController({onSnapshot() {}, requestRecalculateRoute: recalc});
+  controller.setMode('live'); controller.setActiveRoute(buildZhuhaiNorthRouteFromWgs());
+  for (let i = 1; i <= 3; i++) controller.ingestFix(makeFix({sequence: i, lat: 22.372, lon: 113.59}), BASE_TIME_MS + i * 100);
+  await Promise.resolve(); await Promise.resolve();
+  expect(recalc).toHaveBeenCalledTimes(1);
+  controller.retryRecalculate(BASE_TIME_MS + 1000);
+  expect(recalc).toHaveBeenCalledTimes(1);
+  controller.tickHeartbeat(BASE_TIME_MS + 12000);
+  controller.retryRecalculate(BASE_TIME_MS + 12000);
+  expect(recalc).toHaveBeenCalledTimes(1);
+});
+
+it('waits for new GPS after live mode is rehydrated', () => {
+  const controller = new AmapLiveController({onSnapshot() {}, requestRecalculateRoute: async () => null});
+  controller.setMode('live');
+  controller.ingestFix(makeFix({lat: 22.3734, lon: 113.5786}), BASE_TIME_MS + 50);
+  expect(controller.getSnapshot().gpsHealth).toBe('normal');
+  controller.setMode('live');
+  expect(controller.getSnapshot().gpsHealth).toBe('unavailable');
+});
+
+it('never matches or marks arrival from a latest snapshot older than the GPS timeout', () => {
+  const controller = new AmapLiveController({onSnapshot() {}, requestRecalculateRoute: async () => null});
+  controller.setMode('live'); controller.setActiveRoute(buildZhuhaiNorthRouteFromWgs());
+  controller.ingestFix(makeFix({lat: 22.3750, lon: 113.5786}), BASE_TIME_MS + 12000, 12000);
+  expect(controller.getSnapshot().gpsHealth).toBe('unavailable');
+  expect(controller.getSnapshot().arrived).toBe(false);
+  expect(controller.getSnapshot().match).toBeNull();
+});

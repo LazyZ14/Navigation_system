@@ -5,7 +5,11 @@ services:
       dockerfile: backend/Dockerfile
     environment:
       GPS_DEVICE_TOKENS_JSON: "${GPS_DEVICE_TOKENS_JSON:-{}}"
+      NAVIGATION_DB_PATH: /data/navigation/sessions.sqlite3
+      NAVIGATION_SESSION_TTL_S: "${NAVIGATION_SESSION_TTL_S:-3600}"
       GPS_MAX_ACTIVE_STREAMS: "${GPS_MAX_ACTIVE_STREAMS:-100}"
+    volumes:
+      - navigation-state:/data/navigation
     ports:
       - "${GPS_LAN_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     restart: "no"
@@ -18,3 +22,6 @@ services:
     ports:
       - "127.0.0.1:5173:80"
     restart: "no"
+
+volumes:
+  navigation-state:

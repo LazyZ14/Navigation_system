@@ -63,3 +63,9 @@ artifacts/
 .vscode/
 .idea/
 *.iml
+
+# Navigation SQLite journals and local session state
+data/navigation/
+*.sqlite3-*
+*.sqlite-*
+*.db-*

@@ -130,6 +130,11 @@ export class AmapLiveController {
 
   setMode(mode: AmapAppMode): void {
     this.mode = mode;
+    this.online = false;
+    this.lastFixWallMs = null;
+    this.accuracyM = null;
+    this.delayMs = null;
+    this.rawWgs84 = null;
     this.epoch += 1;
     this.recalculating = false;
     this.recalcFailed = false;
@@ -185,6 +190,11 @@ export class AmapLiveController {
     const effectiveAgeMs = Math.max(0, initialAgeMs);
     this.lastFixWallMs = nowMs - effectiveAgeMs;
     this.online = effectiveAgeMs <= HEARTBEAT_TIMEOUT_MS;
+    if (!this.online) {
+      this.statusText = "⚠️ 定位快照已过期，等待实时定位";
+      this.emitSnapshot();
+      return;
+    }
 
     const sampleMs = Date.parse(fix.timestamp);
     const recvMs = Date.parse(fix.received_at);
@@ -297,6 +307,14 @@ export class AmapLiveController {
       this.statusText = `⚠️ 实时定位信号已离线（上次更新 ${elapsedSec}s 前）`;
       this.emitSnapshot();
     }
+  }
+
+  retryRecalculate(nowMs = Date.now()): void {
+    if (this.mode !== "live" || !this.activeRoute || !this.online || this.recalculating || !this.recalcFailed || this.arrived ||
+        !this.rawWgs84 || this.accuracyM === null || this.accuracyM > MAX_RECALC_ACCURACY_M || this.lastFixWallMs === null ||
+        nowMs - this.lastFixWallMs > HEARTBEAT_TIMEOUT_MS || nowMs - this.lastRecalcTriggerMs < RECALC_COOLDOWN_MS) return;
+    const gcj = wgs84ToGcj02(this.rawWgs84.lat, this.rawWgs84.lon);
+    void this.triggerRecalculation(gcj, nowMs);
   }
 
   private async triggerRecalculation(originGcj: GcjPoint, nowMs: number): Promise<void> {

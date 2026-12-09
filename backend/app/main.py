@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.api.navigation import router as navigation_router
 from app.api.gps import gps_websocket_router, router as gps_router
 from app.api.vision import (
     router as vision_router,
@@ -18,6 +19,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Navigation GPS API", version="0.1.0", lifespan=lifespan)
+app.include_router(navigation_router)
 app.include_router(voice_router)
 app.include_router(gps_router)
 app.include_router(gps_websocket_router)
