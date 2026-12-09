@@ -7,7 +7,9 @@ import type { PoiDestination, RouteAlternative, Wgs84Position } from "../state/n
 import {
   deriveDemoPlaybackBarModel,
   deriveDrawerViewModel,
+  deriveSystemStatusIndicators,
   deriveTopTurnBarModel,
+  deriveVideoHudModel,
   loadVoicePreference,
   saveVoicePreference,
   shouldDismissDrawerOnMapPointer,
@@ -215,5 +217,49 @@ describe("GPS stale guidance", () => {
     expect(deriveTopTurnBarModel(state).secondaryText).toContain("定位不可用");
     state.gpsHealth.level = "normal";
     expect(deriveTopTurnBarModel(state).secondaryText).not.toContain("定位不可用");
+  });
+
+  it("derives fixed video HUD and accessible non-color-only GPS/Camera/OCR indicators (UI-17, UI-18, UI-40)", () => {
+    let state = createInitialAppState({ appMode: "live" });
+    state = navigationReducer(state, {
+      type: "LIVE_GPS_UPDATED",
+      level: "normal",
+      accuracyM: 6,
+      ageMs: 80,
+      positionWgs84: ORIGIN,
+      headingDeg: 90,
+    });
+    state = navigationReducer(state, {
+      type: "ROUTE_PREVIEW_STARTED",
+      originWgs84: ORIGIN,
+      destination: DEST,
+      requestToken: 1,
+    });
+    state = navigationReducer(state, {
+      type: "ROUTE_PREVIEW_RESOLVED",
+      requestToken: 1,
+      alternatives: [ROUTE],
+    });
+    state = navigationReducer(state, { type: "START_NAVIGATION", sessionId: "live-hud-1" });
+    state = navigationReducer(state, {
+      type: "NAVIGATION_PROGRESS_UPDATED",
+      remainingDistanceM: 320,
+      etaSeconds: 45,
+      maneuver: { instruction: "前方右转进入情侣路", nextInstruction: "到达目的地", distanceM: 320 },
+    });
+    state = navigationReducer(state, { type: "CAMERA_STATE_CHANGED", state: "streaming" });
+
+    const hud = deriveVideoHudModel(state);
+    expect(hud.visible).toBe(true);
+    expect(hud.stale).toBe(false);
+    expect(hud.maneuverPrimary).toContain("前方右转");
+    expect(hud.destinationName).toBe("珠海大剧院");
+    expect(hud.remainingText).toContain("320");
+
+    const indicators = deriveSystemStatusIndicators(state);
+    expect(indicators.visible).toBe(true);
+    expect(indicators.gps.label).toContain("GPS");
+    expect(indicators.camera.label).toContain("摄像头");
+    expect(indicators.ocr.label).toContain("OCR");
   });
 });

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional, Protocol
+from typing import Literal, Optional, Protocol
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -105,3 +105,103 @@ class TextDetector(Protocol):
 
     def detect(self, frame: object, frame_index: int) -> list[OcrDetection]:
         ...
+
+
+class OcrControlMode(str, Enum):
+    AUTO = "auto"
+    ON = "on"
+    OFF = "off"
+
+
+class CameraLifecycleState(str, Enum):
+    OFF = "off"
+    PREWARMING = "prewarming"
+    CONNECTING = "connecting"
+    STREAMING = "streaming"
+    UNAVAILABLE = "unavailable"
+
+
+class GpsHealthLevel(str, Enum):
+    NORMAL = "normal"
+    LOW_ACCURACY = "low_accuracy"
+    UNAVAILABLE = "unavailable"
+
+
+class VisionStreamEvent(BaseModel):
+    """Target-revision-fenced WebSocket event sent to browser Vision overlays."""
+
+    session_id: str = Field(..., min_length=1, examples=["nav-live-1"])
+    target_revision: int = Field(..., ge=0, examples=[1])
+    frame_index: int = Field(..., ge=0, examples=[120])
+    timestamp_ms: int = Field(..., ge=0, examples=[4000])
+    captured_at: str = Field(..., min_length=1, examples=["2026-12-09T04:00:00Z"])
+    state: VisionState = Field(..., examples=[VisionState.LOCKED])
+    target_poi_id: Optional[str] = Field(default=None, examples=["poi-baijin"])
+    target_name: Optional[str] = Field(default=None, examples=["百津汤包"])
+    bbox: Optional[NormalizedBBox] = None
+    frame_width: int = Field(default=0, ge=0, examples=[1280])
+    frame_height: int = Field(default=0, ge=0, examples=[720])
+    rotation_applied_deg: Literal[0, 90, 180, 270] = Field(default=0, examples=[0])
+    frame_available: bool = Field(default=True, examples=[True])
+    camera_state: CameraLifecycleState = Field(default=CameraLifecycleState.STREAMING, examples=[CameraLifecycleState.STREAMING])
+    ocr_control: OcrControlMode = Field(default=OcrControlMode.AUTO, examples=[OcrControlMode.AUTO])
+    ocr_active: bool = Field(default=False, examples=[True])
+    ocr_healthy: bool = Field(default=True, examples=[True])
+
+
+class VisionActivateRequest(BaseModel):
+    """Activate single-owner camera stream and bind a live navigation target."""
+
+    session_id: str = Field(..., min_length=1, examples=["nav-live-1"])
+    target_revision: int = Field(..., ge=1, examples=[1])
+    target: TargetPoi
+    ocr_control: OcrControlMode = Field(default=OcrControlMode.AUTO, examples=[OcrControlMode.AUTO])
+
+
+class VisionTargetUpdateRequest(BaseModel):
+    """Atomically switch Vision recognition target on confirmed destination change."""
+
+    session_id: str = Field(..., min_length=1, examples=["nav-live-1"])
+    target_revision: int = Field(..., ge=1, examples=[2])
+    target: TargetPoi
+
+
+class VisionOcrControlRequest(BaseModel):
+    """Manual OCR mode override (AUTO / ON / OFF)."""
+
+    control: OcrControlMode = Field(..., examples=[OcrControlMode.ON])
+    session_id: Optional[str] = Field(default=None, examples=["nav-live-1"])
+    remaining_distance_m: Optional[float] = Field(default=None, ge=0.0, examples=[120.0])
+    gps_health: Optional[GpsHealthLevel] = Field(default=None, examples=[GpsHealthLevel.NORMAL])
+
+
+class VisionNavContextRequest(BaseModel):
+    """Navigation distance & GPS health context used for OCR AUTO geofence hysteresis."""
+
+    session_id: str = Field(..., min_length=1, examples=["nav-live-1"])
+    remaining_distance_m: Optional[float] = Field(default=None, ge=0.0, examples=[120.0])
+    gps_health: GpsHealthLevel = Field(default=GpsHealthLevel.NORMAL, examples=[GpsHealthLevel.NORMAL])
+
+
+class VisionReleaseRequest(BaseModel):
+    """Release active camera and OCR resources."""
+
+    session_id: Optional[str] = Field(default=None, examples=["nav-live-1"])
+
+
+class VisionStatusResponse(BaseModel):
+    """Current camera capture and OCR worker status snapshot."""
+
+    camera_state: CameraLifecycleState = Field(..., examples=[CameraLifecycleState.STREAMING])
+    ocr_control: OcrControlMode = Field(..., examples=[OcrControlMode.AUTO])
+    ocr_active: bool = Field(..., examples=[False])
+    ocr_healthy: bool = Field(..., examples=[True])
+    vision_state: VisionState = Field(..., examples=[VisionState.SEARCHING])
+    session_id: Optional[str] = Field(default=None, examples=["nav-live-1"])
+    target_revision: int = Field(default=0, ge=0, examples=[1])
+    target_name: Optional[str] = Field(default=None, examples=["百津汤包"])
+    frame_width: int = Field(default=0, ge=0, examples=[1280])
+    frame_height: int = Field(default=0, ge=0, examples=[720])
+    rotation_applied_deg: Literal[0, 90, 180, 270] = Field(default=0, examples=[0])
+    error: Optional[str] = Field(default=None, examples=[None])
+    ocr_error: Optional[str] = Field(default=None, examples=[None])

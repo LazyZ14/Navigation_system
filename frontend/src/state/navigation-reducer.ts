@@ -3,6 +3,7 @@ import type {
   AppMode,
   AppState,
   DemoPlaybackSlice,
+  OcrSlice,
   RoutePreviewSlice,
   SearchSlice,
   StagedChangeSlice,
@@ -58,6 +59,20 @@ function createEmptyDemoPlayback(): DemoPlaybackSlice {
   };
 }
 
+function createEmptyOcr(): OcrSlice {
+  return {
+    control: "auto",
+    visionState: "idle",
+    firstLockNotifiedRevision: null,
+    ocrActive: false,
+    ocrHealthy: true,
+    lockedBbox: null,
+    lockedTargetName: null,
+    frameWidth: 0,
+    frameHeight: 0,
+  };
+}
+
 export interface InitialAppStateOptions {
   appMode?: AppMode;
   voiceGuidanceEnabled?: boolean;
@@ -100,11 +115,7 @@ export function createInitialAppState(options: InitialAppStateOptions = {}): App
       state: "off",
       error: null,
     },
-    ocr: {
-      control: "auto",
-      visionState: "idle",
-      firstLockNotifiedRevision: null,
-    },
+    ocr: createEmptyOcr(),
     voiceGuidance: {
       enabled: options.voiceGuidanceEnabled ?? false,
     },
@@ -189,7 +200,7 @@ export function navigationReducer(state: AppState, action: Action): AppState {
               }
             : state.gpsHealth,
         camera: { state: "off", error: null },
-        ocr: { control: "auto", visionState: "idle", firstLockNotifiedRevision: null },
+        ocr: createEmptyOcr(),
       };
     }
 
@@ -375,11 +386,7 @@ export function navigationReducer(state: AppState, action: Action): AppState {
           drawer: "collapsed",
           endConfirmOpen: false,
         },
-        ocr: {
-          control: "auto",
-          visionState: "idle",
-          firstLockNotifiedRevision: null,
-        },
+        ocr: createEmptyOcr(),
       };
     }
 
@@ -488,11 +495,7 @@ export function navigationReducer(state: AppState, action: Action): AppState {
           endConfirmOpen: false,
         },
         camera: { state: "off", error: null },
-        ocr: {
-          control: "auto",
-          visionState: "idle",
-          firstLockNotifiedRevision: null,
-        },
+        ocr: createEmptyOcr(),
       };
 
     case "BEGIN_STAGED_CHANGE": {
@@ -624,6 +627,8 @@ export function navigationReducer(state: AppState, action: Action): AppState {
           ...state.ocr,
           visionState: "idle",
           firstLockNotifiedRevision: null,
+          lockedBbox: null,
+          lockedTargetName: null,
         },
       };
     }
@@ -813,12 +818,16 @@ export function navigationReducer(state: AppState, action: Action): AppState {
 
     case "SET_OCR_CONTROL": {
       if (state.appMode !== "live") return state;
+      const isOff = action.control === "off";
       return {
         ...state,
         ocr: {
           ...state.ocr,
           control: action.control,
-          visionState: action.control === "off" ? "idle" : state.ocr.visionState,
+          visionState: isOff ? "idle" : state.ocr.visionState,
+          ocrActive: isOff ? false : state.ocr.ocrActive,
+          lockedBbox: isOff ? null : state.ocr.lockedBbox,
+          lockedTargetName: isOff ? null : state.ocr.lockedTargetName,
         },
       };
     }
@@ -834,6 +843,8 @@ export function navigationReducer(state: AppState, action: Action): AppState {
       if (state.ocr.control === "off") {
         return state;
       }
+      const isLockedVisible =
+        action.visionState === "locked" && action.frameAvailable && action.bbox !== undefined && action.bbox !== null;
       const nextNotifiedRevision =
         action.visionState === "locked" && action.frameAvailable
           ? state.ocr.firstLockNotifiedRevision ?? action.targetRevision
@@ -845,6 +856,18 @@ export function navigationReducer(state: AppState, action: Action): AppState {
           ...state.ocr,
           visionState: action.frameAvailable ? action.visionState : "lost",
           firstLockNotifiedRevision: nextNotifiedRevision,
+          ocrActive: action.ocrActive ?? state.ocr.ocrActive,
+          ocrHealthy: action.ocrHealthy ?? state.ocr.ocrHealthy,
+          lockedBbox: isLockedVisible ? (action.bbox ?? null) : null,
+          lockedTargetName: isLockedVisible ? (action.targetName ?? state.activeSession.destination.name) : null,
+          frameWidth:
+            typeof action.frameWidth === "number" && action.frameWidth > 0
+              ? action.frameWidth
+              : state.ocr.frameWidth,
+          frameHeight:
+            typeof action.frameHeight === "number" && action.frameHeight > 0
+              ? action.frameHeight
+              : state.ocr.frameHeight,
         },
       };
     }

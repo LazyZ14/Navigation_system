@@ -308,13 +308,25 @@ describe("navigation-reducer (Phase 1A pure state machine)", () => {
     expect(shouldRenderVisionBbox(state, { ...validLockedEvent, visionState: "searching" })).toBe(false);
     expect(shouldRenderVisionBbox(state, { ...validLockedEvent, frameAvailable: false })).toBe(false);
 
-    // First lock records notified revision once
-    state = navigationReducer(state, { type: "VISION_EVENT_RECEIVED", ...validLockedEvent });
+    // First lock records notified revision once and stores lockedBbox
+    state = navigationReducer(state, {
+      type: "VISION_EVENT_RECEIVED",
+      ...validLockedEvent,
+      bbox: { x1: 0.2, y1: 0.3, x2: 0.5, y2: 0.6 },
+      targetName: "百津汤包",
+      frameWidth: 1280,
+      frameHeight: 720,
+      ocrActive: true,
+      ocrHealthy: true,
+    });
     expect(state.ocr.firstLockNotifiedRevision).toBe(1);
+    expect((state.ocr as any).lockedBbox).toEqual({ x1: 0.2, y1: 0.3, x2: 0.5, y2: 0.6 });
+    expect((state.ocr as any).frameWidth).toBe(1280);
 
-    // Manual OCR OFF suppresses bbox immediately
+    // Manual OCR OFF suppresses bbox immediately and clears stored lockedBbox
     const ocrOff = navigationReducer(state, { type: "SET_OCR_CONTROL", control: "off" });
     expect(shouldRenderVisionBbox(ocrOff, validLockedEvent)).toBe(false);
+    expect((ocrOff.ocr as any).lockedBbox).toBeNull();
   });
 
   it("notifies store subscribers on dispatched state transitions", () => {

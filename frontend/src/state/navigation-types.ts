@@ -150,6 +150,12 @@ export interface OcrSlice {
   control: OcrControlMode;
   visionState: VisionObservationState;
   firstLockNotifiedRevision: number | null;
+  ocrActive: boolean;
+  ocrHealthy: boolean;
+  lockedBbox: { x1: number; y1: number; x2: number; y2: number } | null;
+  lockedTargetName: string | null;
+  frameWidth: number;
+  frameHeight: number;
 }
 
 export interface VoiceGuidanceSlice {
@@ -177,6 +183,12 @@ export interface VisionEventFence {
   targetRevision: number;
   visionState: VisionObservationState;
   frameAvailable: boolean;
+  bbox?: { x1: number; y1: number; x2: number; y2: number } | null;
+  targetName?: string | null;
+  frameWidth?: number;
+  frameHeight?: number;
+  ocrActive?: boolean;
+  ocrHealthy?: boolean;
 }
 
 export type Action =

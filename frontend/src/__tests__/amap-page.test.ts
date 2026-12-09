@@ -18,6 +18,9 @@ class Element {
   checked = false;
   title = "";
   className = "";
+  src = "";
+  onerror: ((e: any) => void) | null = null;
+  onload: ((e: any) => void) | null = null;
   addEventListener(type: string, fn: (e: any) => void) { (this.listeners[type] ??= []).push(fn); }
   setAttribute() {}
   appendChild(child: Element) { this.children.push(child); }
@@ -92,7 +95,7 @@ beforeEach(() => {
   vi.stubGlobal("document", { querySelector: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return el(id); }, createElement: () => new Element() });
   vi.stubGlobal("window", { location: { search: "", protocol: "http:", host: "localhost", href: "http://localhost/amap.html" }, localStorage: { getItem: () => null, setItem() {} }, history: { replaceState() {} }, addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); } });
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ active: false }) })));
-  vi.stubGlobal("WebSocket", class { constructor() { sdk.sockets.push(this); } close() {} });
+  vi.stubGlobal("WebSocket", class { constructor(public url = "") { sdk.sockets.push(this); } close() {} });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -132,7 +135,7 @@ describe("navigation page integration", () => {
     await boot();
     const { gcj02ToWgs84 } = await import("../coord-transform");
     let sequence = 0;
-    const fix = () => sdk.sockets.at(-1).onmessage({ data: JSON.stringify({
+    const fix = () => sdk.sockets.find((s) => String(s.url).includes("/ws/gps/live"))!.onmessage({ data: JSON.stringify({
       device_id: "synthetic", stream_id: "test", sequence: ++sequence,
       ...gcj02ToWgs84(22.37, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
       timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
@@ -279,7 +282,7 @@ describe("navigation page integration", () => {
     let sequence = 0;
     const fix = (lon: number, lat: number) => {
       const wgs = gcj02ToWgs84(lat, lon);
-      sdk.sockets.at(-1).onmessage({ data: JSON.stringify({ device_id: "synthetic", stream_id: "test", sequence: ++sequence, ...wgs, accuracy_m: 5, speed_mps: 10, heading_deg: 90, timestamp: new Date().toISOString(), received_at: new Date().toISOString() }) });
+      sdk.sockets.find((s) => String(s.url).includes("/ws/gps/live"))!.onmessage({ data: JSON.stringify({ device_id: "synthetic", stream_id: "test", sequence: ++sequence, ...wgs, accuracy_m: 5, speed_mps: 10, heading_deg: 90, timestamp: new Date().toISOString(), received_at: new Date().toISOString() }) });
     };
     fix(113.58, 22.37);
     sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
@@ -342,5 +345,148 @@ describe("navigation page integration", () => {
     el("#btn-map-overview").click();
     el("#btn-map-recenter").click();
     expect(el("#btn-map-perspective").textContent).toContain("2D");
+  });
+
+  it("wires Phase 3 camera prewarm, MJPEG stream, contain bbox projection, OCR OFF clear, first-lock notice, camera fault isolation, and End teardown", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/gps/latest")) {
+        return { ok: true, json: async () => ({ active: false }) };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          camera_state: url.includes("/release") ? "off" : url.includes("/prewarm") ? "prewarming" : "streaming",
+          ocr_control: url.includes("/ocr-control") ? "off" : "auto",
+          ocr_active: false,
+          ocr_healthy: true,
+          vision_state: "idle",
+          session_id: "live-1",
+          target_revision: 1,
+          target_name: "终点",
+          frame_width: 1280,
+          frame_height: 720,
+          rotation_applied_deg: 0,
+          error: null,
+          ocr_error: null,
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await boot();
+    el("#btn-mode-live").click();
+    const { gcj02ToWgs84 } = await import("../coord-transform");
+    const wgs = gcj02ToWgs84(22.37, 113.58);
+    const gpsWs = sdk.sockets.find((s) => String(s.url).includes("/ws/gps/live"));
+    gpsWs.onmessage({
+      data: JSON.stringify({
+        device_id: "synthetic",
+        stream_id: "test",
+        sequence: 1,
+        ...wgs,
+        accuracy_m: 5,
+        speed_mps: 10,
+        heading_deg: 90,
+        timestamp: new Date().toISOString(),
+        received_at: new Date().toISOString(),
+      }),
+    });
+
+    // Live preview triggers camera prewarm without starting video
+    sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
+    sdk.searches.at(-1).callback("complete", { routes: [route()] });
+    await Promise.resolve();
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("/api/vision/prewarm"))).toBe(true);
+    expect(el("#vision-video-img").src).toBe("");
+
+    // Start Live -> attaches MJPEG stream and opens Vision WS
+    el("#btn-start-navigation").click();
+    await Promise.resolve();
+    expect(el("#vision-video-img").src).toContain("/video/live.mjpeg");
+    const visionWs = sdk.sockets.find((s) => String(s.url).includes("/ws/vision/events"));
+    expect(visionWs).toBeTruthy();
+
+    // Set #video-stage size for letterbox math (1000x800, 1280x720 => display 1000x562.5, yOffset 118.75)
+    el("#video-stage").clientWidth = 1000;
+    el("#video-stage").clientHeight = 800;
+
+    // Stale revision event is ignored
+    visionWs.onmessage({
+      data: JSON.stringify({
+        session_id: "live-1",
+        target_revision: 99,
+        frame_index: 1,
+        timestamp_ms: 100,
+        captured_at: "2026-12-09T04:00:00Z",
+        state: "locked",
+        target_poi_id: "p1",
+        target_name: "错误目标",
+        bbox: { x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.5 },
+        frame_width: 1280,
+        frame_height: 720,
+        rotation_applied_deg: 0,
+        frame_available: true,
+        camera_state: "streaming",
+        ocr_control: "auto",
+        ocr_active: true,
+        ocr_healthy: true,
+      }),
+    });
+    expect(el("#vision-bbox-box").style.display).toBe("none");
+
+    // Valid locked event renders green bbox & shows one-time text notice
+    visionWs.onmessage({
+      data: JSON.stringify({
+        session_id: "live-1",
+        target_revision: 1,
+        frame_index: 2,
+        timestamp_ms: 150,
+        captured_at: "2026-12-09T04:00:00Z",
+        state: "locked",
+        target_poi_id: "p1",
+        target_name: "百津汤包",
+        bbox: { x1: 0.25, y1: 0.0, x2: 0.75, y2: 1.0 },
+        frame_width: 1280,
+        frame_height: 720,
+        rotation_applied_deg: 0,
+        frame_available: true,
+        camera_state: "streaming",
+        ocr_control: "auto",
+        ocr_active: true,
+        ocr_healthy: true,
+      }),
+    });
+    expect(el("#vision-bbox-box").style.display).toBe("block");
+    expect(el("#vision-bbox-box").style.left).toBe("250.0px");
+    expect(el("#vision-bbox-box").style.top).toBe("118.8px");
+    expect(el("#vision-first-lock-notice").style.display).toBe("block");
+
+    // Manual OCR OFF clears bbox immediately
+    el("#btn-ocr-off").click();
+    expect(el("#vision-bbox-box").style.display).toBe("none");
+
+    // Camera image error marks camera unavailable while keeping split & video HUD alive (UI-15)
+    el("#vision-video-img").onerror?.({});
+    expect(el("#vision-placeholder").style.display).toBe("flex");
+    expect(el("#video-hud-maneuver").style.display).toBe("block");
+
+    // Confirmed End releases camera & clears img.src
+    el("#btn-end-navigation").click();
+    el("#btn-confirm-end").click();
+    await Promise.resolve();
+    expect(el("#vision-video-img").src).toBe("");
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("/api/vision/release"))).toBe(true);
+  });
+
+  it("never calls Vision endpoints or sets video stream in Demo mode (UI-43)", async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ active: false }) }));
+    vi.stubGlobal("fetch", fetchMock);
+    await boot();
+    start();
+    await Promise.resolve();
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("/api/vision/"))).toBe(false);
+    expect(el("#vision-video-img").src).toBe("");
+    expect(sdk.sockets.some((s) => String(s.url).includes("/ws/vision/events"))).toBe(false);
   });
 });

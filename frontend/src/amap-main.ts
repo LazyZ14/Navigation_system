@@ -20,18 +20,20 @@ import {
 } from "./state/navigation-reducer";
 import { createNavigationStore } from "./state/navigation-store";
 import {
-  createInMemorySessionRepository,
-  noopCameraPort,
   type AppState,
+  type OcrControlMode,
   type PoiDestination,
   type RouteAlternative,
+  createInMemorySessionRepository,
 } from "./state/navigation-types";
 import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
   deriveDemoPlaybackBarModel,
   deriveDrawerViewModel,
+  deriveSystemStatusIndicators,
   deriveTopTurnBarModel,
+  deriveVideoHudModel,
   formatEtaMinutes,
   formatRemainingDistance,
   loadSplitRatioPreference,
@@ -49,6 +51,8 @@ import {
 } from "./adapters/amap-map-adapter";
 import { DemoPlaybackEngine, type DemoPlaybackTick } from "./adapters/demo-playback-engine";
 import { MapCameraController } from "./adapters/map-camera-controller";
+import { projectNormalizedBboxToContain } from "./adapters/video-viewport";
+import { VisionGatewayClient } from "./adapters/vision-gateway-client";
 
 export interface MapClickAction {
   target: "origin" | "destination";
@@ -259,6 +263,27 @@ function bootstrapAmapPage(): void {
   const mapContainerEl = document.querySelector<HTMLDivElement>("#amap-container")!;
   const splitDividerEl = document.querySelector<HTMLDivElement>("#split-divider")!;
   const visionPaneEl = document.querySelector<HTMLElement>("#vision-pane")!;
+  const videoStageEl = document.querySelector<HTMLDivElement>("#video-stage")!;
+  const visionVideoImg = document.querySelector<HTMLImageElement>("#vision-video-img")!;
+  const visionBboxBox = document.querySelector<HTMLDivElement>("#vision-bbox-box")!;
+  const visionBboxLabel = document.querySelector<HTMLSpanElement>("#vision-bbox-label")!;
+  const videoHudManeuver = document.querySelector<HTMLDivElement>("#video-hud-maneuver")!;
+  const videoHudManeuverPrimary = document.querySelector<HTMLSpanElement>("#video-hud-maneuver-primary")!;
+  const videoHudManeuverSecondary = document.querySelector<HTMLDivElement>("#video-hud-maneuver-secondary")!;
+  const videoHudStaleBadge = document.querySelector<HTMLSpanElement>("#video-hud-stale-badge")!;
+  const videoHudDestination = document.querySelector<HTMLDivElement>("#video-hud-destination")!;
+  const videoHudDestName = document.querySelector<HTMLDivElement>("#video-hud-dest-name")!;
+  const videoHudDestMeta = document.querySelector<HTMLDivElement>("#video-hud-dest-meta")!;
+  const visionFirstLockNotice = document.querySelector<HTMLDivElement>("#vision-first-lock-notice")!;
+  const btnOcrAuto = document.querySelector<HTMLButtonElement>("#btn-ocr-auto")!;
+  const btnOcrOn = document.querySelector<HTMLButtonElement>("#btn-ocr-on")!;
+  const btnOcrOff = document.querySelector<HTMLButtonElement>("#btn-ocr-off")!;
+  const statusIndicatorsBar = document.querySelector<HTMLDivElement>("#status-indicators-bar")!;
+  const statusPillGps = document.querySelector<HTMLSpanElement>("#status-pill-gps")!;
+  const statusPillCamera = document.querySelector<HTMLSpanElement>("#status-pill-camera")!;
+  const statusPillOcr = document.querySelector<HTMLSpanElement>("#status-pill-ocr")!;
+  const visionPlaceholderEl = document.querySelector<HTMLDivElement>("#vision-placeholder")!;
+  const visionPlaceholderBadge = document.querySelector<HTMLDivElement>("#vision-placeholder-badge")!;
   const btnSplitReset = document.querySelector<HTMLButtonElement>("#btn-split-reset")!;
   const btnVideoFullscreen = document.querySelector<HTMLButtonElement>("#btn-video-fullscreen")!;
 
@@ -371,8 +396,27 @@ function bootstrapAmapPage(): void {
   // 核心适配器、端口与状态 Store
   const mapAdapter = new AmapMapAdapter();
   const cameraController = new MapCameraController();
-  const cameraPort = noopCameraPort;
   const sessionRepo = createInMemorySessionRepository();
+  const cameraPort = new VisionGatewayClient({
+    onCameraStateChange: (cameraState, error) => {
+      store.dispatch({ type: "CAMERA_STATE_CHANGED", state: cameraState, error: error ?? null });
+    },
+    onVisionEvent: (event) => {
+      store.dispatch({
+        type: "VISION_EVENT_RECEIVED",
+        sessionId: event.session_id,
+        targetRevision: event.target_revision,
+        visionState: event.state,
+        frameAvailable: event.frame_available,
+        bbox: event.bbox,
+        targetName: event.target_name,
+        frameWidth: event.frame_width,
+        frameHeight: event.frame_height,
+        ocrActive: event.ocr_active,
+        ocrHealthy: event.ocr_healthy,
+      });
+    },
+  });
 
   const initialMode: AmapAppMode =
     new URLSearchParams(window.location.search).get("mode") === "live" ? "live" : "demo";
@@ -412,6 +456,53 @@ function bootstrapAmapPage(): void {
 
   let demoEngine: DemoPlaybackEngine | null = null;
   let demoTimer: ReturnType<typeof setInterval> | null = null;
+  let firstLockTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastNotifiedLockKey: string | null = null;
+  let lastPushedNavContextKey = "";
+
+  function clearFirstLockNotice(): void {
+    if (firstLockTimer !== null) {
+      clearTimeout(firstLockTimer);
+      firstLockTimer = null;
+    }
+    visionFirstLockNotice.style.display = "none";
+  }
+
+  function renderVisionBbox(state: AppState): void {
+    const session = state.activeSession;
+    if (
+      state.appMode !== "live" ||
+      !isNavigationActive(state) ||
+      !session ||
+      state.ocr.control === "off" ||
+      state.ocr.visionState !== "locked" ||
+      !state.ocr.lockedBbox
+    ) {
+      visionBboxBox.style.display = "none";
+      return;
+    }
+
+    const frameW = state.ocr.frameWidth || visionVideoImg.naturalWidth || 0;
+    const frameH = state.ocr.frameHeight || visionVideoImg.naturalHeight || 0;
+    const containerW = videoStageEl.clientWidth || visionPaneEl.clientWidth || 0;
+    const containerH = videoStageEl.clientHeight || visionPaneEl.clientHeight || 0;
+    const projected = projectNormalizedBboxToContain(
+      state.ocr.lockedBbox,
+      { width: frameW, height: frameH },
+      { width: containerW, height: containerH },
+    );
+    if (!projected) {
+      visionBboxBox.style.display = "none";
+      return;
+    }
+
+    visionBboxBox.style.display = "block";
+    visionBboxBox.style.left = `${projected.x.toFixed(1)}px`;
+    visionBboxBox.style.top = `${projected.y.toFixed(1)}px`;
+    visionBboxBox.style.width = `${projected.width.toFixed(1)}px`;
+    visionBboxBox.style.height = `${projected.height.toFixed(1)}px`;
+    visionBboxLabel.textContent = state.ocr.lockedTargetName || session.destination.name;
+  }
 
   const searchGuard = new DrivingSearchGuard();
   let speechRecognitionInstance: any = null;
@@ -559,6 +650,73 @@ function bootstrapAmapPage(): void {
       state.mapCamera.perspective === "3d" ? "视角：3D（切 2D）" : "视角：2D（切 3D）";
     mapMoreMenu.style.display = mapMoreMenuOpen ? "flex" : "none";
     btnMapMore.setAttribute("aria-expanded", String(mapMoreMenuOpen));
+
+    // 13. Phase 3 实景视频流、固定 HUD、OCR 模式与状态指示（UI-15~18, UI-25~28, UI-40）
+    const hud = deriveVideoHudModel(state);
+    const indicators = deriveSystemStatusIndicators(state);
+    videoHudManeuver.style.display = hud.visible ? "block" : "none";
+    videoHudDestination.style.display = hud.visible ? "block" : "none";
+    statusIndicatorsBar.style.display = indicators.visible ? "flex" : "none";
+
+    if (hud.visible) {
+      videoHudManeuverPrimary.textContent = hud.maneuverPrimary;
+      videoHudManeuverSecondary.textContent = hud.maneuverSecondary;
+      videoHudStaleBadge.style.display = hud.stale ? "inline-flex" : "none";
+      videoHudDestName.textContent = hud.destinationName;
+      videoHudDestMeta.textContent = `${hud.remainingText} · ${hud.etaText}`;
+    }
+
+    if (indicators.visible) {
+      statusPillGps.textContent = indicators.gps.label;
+      statusPillGps.className = `status-pill ${indicators.gps.tone}`;
+      statusPillCamera.textContent = indicators.camera.label;
+      statusPillCamera.className = `status-pill ${indicators.camera.tone}`;
+      statusPillOcr.textContent = indicators.ocr.label;
+      statusPillOcr.className = `status-pill ${indicators.ocr.tone}`;
+    }
+
+    btnOcrAuto.classList.toggle("active", state.ocr.control === "auto");
+    btnOcrOn.classList.toggle("active", state.ocr.control === "on");
+    btnOcrOff.classList.toggle("active", state.ocr.control === "off");
+
+    const showVideoPane = isSplit || isVideoFull;
+    const cameraOnline =
+      showVideoPane &&
+      (state.camera.state === "streaming" || state.camera.state === "connecting");
+    if (cameraOnline && !visionVideoImg.src && state.appMode === "live" && isNavigationActive(state)) {
+      visionVideoImg.src = cameraPort.buildStreamUrl(Date.now());
+    }
+    visionVideoImg.style.display = cameraOnline ? "block" : "none";
+    visionPlaceholderEl.style.display = showVideoPane && !cameraOnline ? "flex" : "none";
+    if (showVideoPane && !cameraOnline) {
+      visionPlaceholderBadge.textContent =
+        state.camera.state === "unavailable"
+          ? `📷 ${state.camera.error || "实景摄像头暂不可用"}`
+          : "📷 正在连接实景摄像头...";
+    }
+
+    if (
+      state.appMode === "live" &&
+      state.activeSession &&
+      state.ocr.firstLockNotifiedRevision === state.activeSession.targetRevision
+    ) {
+      const lockKey = `${state.activeSession.sessionId}:${state.activeSession.targetRevision}`;
+      if (lockKey !== lastNotifiedLockKey) {
+        lastNotifiedLockKey = lockKey;
+        visionFirstLockNotice.textContent = `已识别目标：${state.ocr.lockedTargetName || state.activeSession.destination.name}`;
+        visionFirstLockNotice.style.display = "block";
+        if (firstLockTimer !== null) clearTimeout(firstLockTimer);
+        firstLockTimer = setTimeout(() => {
+          firstLockTimer = null;
+          visionFirstLockNotice.style.display = "none";
+        }, 3000);
+      }
+    } else if (!state.activeSession || state.ocr.firstLockNotifiedRevision === null) {
+      lastNotifiedLockKey = null;
+      clearFirstLockNotice();
+    }
+
+    renderVisionBbox(state);
   }
 
   let spokenInstructionKey: string | null = null;
@@ -966,6 +1124,26 @@ function bootstrapAmapPage(): void {
         });
       }
       syncSessionProgress();
+
+      const sessionNow = store.getState().activeSession;
+      if (sessionNow) {
+        const remBucket = snap.arrived ? 0 : Math.round(snap.match.remainingDistanceM / 10) * 10;
+        const ctxKey = `${sessionNow.sessionId}:${sessionNow.targetRevision}:${snap.gpsHealth}:${remBucket}`;
+        if (ctxKey !== lastPushedNavContextKey) {
+          lastPushedNavContextKey = ctxKey;
+          void cameraPort.updateNavContext(
+            sessionNow.sessionId,
+            snap.arrived ? 0 : snap.match.remainingDistanceM,
+            snap.gpsHealth,
+          );
+        }
+      }
+    } else if (snap.gpsHealth === "unavailable" && liveActive && currentState.activeSession) {
+      const ctxKey = `${currentState.activeSession.sessionId}:${currentState.activeSession.targetRevision}:unavailable:null`;
+      if (ctxKey !== lastPushedNavContextKey) {
+        lastPushedNavContextKey = ctxKey;
+        void cameraPort.updateNavContext(currentState.activeSession.sessionId, null, "unavailable");
+      }
     }
 
     updatePointsDisplay();
@@ -1346,7 +1524,10 @@ function bootstrapAmapPage(): void {
       liveController.setActiveRoute(chosen.indexed);
       cameraController.reset();
       lastDistanceToNextManeuverM = null;
+      lastPushedNavContextKey = "";
       applyFollowCameraIfNeeded();
+      cameraPort.startEventStream();
+      visionVideoImg.src = cameraPort.buildStreamUrl(Date.now());
       void cameraPort.activate(sessionId, 1, state.routePreview.destination);
     } else {
       // Demo: 确定性步进器，绝不触发相机/OCR
@@ -1410,6 +1591,9 @@ function bootstrapAmapPage(): void {
       if (store.getState().appMode === "live") {
         liveController.setActiveRoute(chosen.indexed);
         lastDistanceToNextManeuverM = null;
+        clearFirstLockNotice();
+        lastNotifiedLockKey = null;
+        lastPushedNavContextKey = "";
         void cameraPort.updateTarget(
           nextSession.sessionId,
           nextSession.targetRevision,
@@ -1463,6 +1647,10 @@ function bootstrapAmapPage(): void {
   btnConfirmEnd.addEventListener("click", () => {
     const active = store.getState().activeSession;
     const mode = store.getState().appMode;
+    clearFirstLockNotice();
+    lastNotifiedLockKey = null;
+    lastPushedNavContextKey = "";
+    visionVideoImg.src = "";
     clearMapSessionState();
     store.dispatch({ type: "CONFIRM_END_NAVIGATION" });
     if (active) {
@@ -1472,6 +1660,31 @@ function bootstrapAmapPage(): void {
       void cameraPort.release();
     }
   });
+
+  // OCR 模式切换（UI-25, UI-26）与视频流容错（UI-15）
+  function bindOcrButton(btn: HTMLButtonElement, mode: OcrControlMode): void {
+    btn.addEventListener("click", () => {
+      if (store.getState().appMode !== "live" || !isNavigationActive(store.getState())) return;
+      store.dispatch({ type: "SET_OCR_CONTROL", control: mode });
+      void cameraPort.setOcrMode(mode);
+    });
+  }
+  bindOcrButton(btnOcrAuto, "auto");
+  bindOcrButton(btnOcrOn, "on");
+  bindOcrButton(btnOcrOff, "off");
+
+  visionVideoImg.onerror = () => {
+    const state = store.getState();
+    if (state.appMode !== "live" || !isNavigationActive(state)) return;
+    store.dispatch({
+      type: "CAMERA_STATE_CHANGED",
+      state: "unavailable",
+      error: "实景视频流连接中断，正在等待重连",
+    });
+  };
+  visionVideoImg.onload = () => {
+    renderVisionBbox(store.getState());
+  };
 
   // ==================== Phase 2：分屏拖拽、视频全屏与紧凑地图控制 ====================
 
@@ -1557,6 +1770,7 @@ function bootstrapAmapPage(): void {
       mapAdapter.resize();
       applyFollowCameraIfNeeded();
     }
+    renderVisionBbox(store.getState());
   });
 
   // 紧凑地图控制区（UI-23, UI-35, UI-36, UI-38）
