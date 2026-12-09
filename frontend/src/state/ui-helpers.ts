@@ -2,6 +2,55 @@ import { canStartNavigation, canSwitchAppMode, isNavigationActive } from "./navi
 import type { AppState } from "./navigation-types";
 
 export const VOICE_PREF_STORAGE_KEY = "nav_voice_guidance_enabled";
+export const SPLIT_RATIO_STORAGE_KEY = "nav_split_ratio";
+export const DEFAULT_SPLIT_RATIO = 0.4;
+
+const MIN_SPLIT_RATIO = 0.25;
+const MAX_SPLIT_RATIO = 0.7;
+const MIN_PANE_WIDTH_PX = 240;
+
+export function clampSplitRatio(ratio: number, containerWidthPx = 1200): number {
+  if (!Number.isFinite(ratio)) return DEFAULT_SPLIT_RATIO;
+  let minR = MIN_SPLIT_RATIO;
+  let maxR = MAX_SPLIT_RATIO;
+  if (Number.isFinite(containerWidthPx) && containerWidthPx > 0) {
+    const pxRatio = MIN_PANE_WIDTH_PX / containerWidthPx;
+    if (containerWidthPx >= MIN_PANE_WIDTH_PX * 2 + 10) {
+      minR = Math.max(minR, pxRatio);
+      maxR = Math.min(maxR, 1 - pxRatio - 10 / containerWidthPx);
+    } else {
+      minR = 0.4;
+      maxR = 0.6;
+    }
+  }
+  return Math.min(maxR, Math.max(minR, ratio));
+}
+
+export function loadSplitRatioPreference(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+): number {
+  if (!storage) return DEFAULT_SPLIT_RATIO;
+  try {
+    const raw = storage.getItem(SPLIT_RATIO_STORAGE_KEY);
+    if (!raw) return DEFAULT_SPLIT_RATIO;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) ? clampSplitRatio(parsed) : DEFAULT_SPLIT_RATIO;
+  } catch {
+    return DEFAULT_SPLIT_RATIO;
+  }
+}
+
+export function saveSplitRatioPreference(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  ratio: number,
+): void {
+  if (!storage || !Number.isFinite(ratio)) return;
+  try {
+    storage.setItem(SPLIT_RATIO_STORAGE_KEY, clampSplitRatio(ratio).toFixed(4));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function loadVoicePreference(
   storage: Pick<Storage, "getItem"> | null | undefined,

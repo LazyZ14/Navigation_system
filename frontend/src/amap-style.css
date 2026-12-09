@@ -19,11 +19,186 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   height: 100%;
 }
 
+.workspace-shell.single-map .map-pane {
+  flex: 1 1 100%;
+}
+
+.workspace-shell.live-split .map-pane {
+  flex: 0 0 calc(var(--split-ratio, 0.4) * 100%);
+}
+
+.workspace-shell.live-video-fullscreen .map-pane {
+  display: none;
+}
+
 .map-pane {
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
+}
+
+/* 可拖拽分屏分隔条（UI-13, UI-55） */
+.split-divider {
+  flex: 0 0 10px;
+  background: #e2e8f0;
+  border-left: 1px solid #cbd5e1;
+  border-right: 1px solid #cbd5e1;
+  cursor: col-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 25;
+  user-select: none;
+}
+
+.split-divider:hover,
+.split-divider.dragging,
+.split-divider:focus-visible {
+  background: #bfdbfe;
+  outline: none;
+}
+
+.split-divider-grip {
+  width: 4px;
+  height: 36px;
+  border-radius: 999px;
+  background: #64748b;
+}
+
+/* 右侧实景视频槽位（Phase 2 占位态，UI-09, UI-15, UI-39） */
+.vision-pane {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  background: #0f172a;
+  color: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.vision-pane-toolbar {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 10;
+  display: flex;
+  gap: 8px;
+}
+
+.vision-tool-btn {
+  background: rgba(30, 41, 59, 0.85);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+}
+
+.vision-tool-btn:hover {
+  background: rgba(51, 65, 85, 0.95);
+}
+
+.vision-placeholder {
+  text-align: center;
+  max-width: 360px;
+  padding: 20px;
+}
+
+.vision-placeholder-badge {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 700;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 6px 12px;
+  border-radius: 999px;
+  margin-bottom: 10px;
+}
+
+.vision-placeholder-desc {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.6;
+}
+
+/* 地图紧凑控制区（UI-38） */
+.map-controls-dock {
+  position: absolute;
+  right: 16px;
+  bottom: 24px;
+  z-index: 19;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+.map-ctrl-btn {
+  background: rgba(255, 255, 255, 0.96);
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(8px);
+}
+
+.map-ctrl-btn:hover {
+  background: #f8fafc;
+}
+
+.map-ctrl-btn.active {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #1d4ed8;
+}
+
+.map-more-wrap {
+  position: relative;
+}
+
+.map-more-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 148px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.map-more-item {
+  border: none;
+  background: transparent;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.map-more-item:hover {
+  background: #eff6ff;
+  color: #1d4ed8;
 }
 
 #top-nav {
@@ -117,7 +292,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   top: 16px;
   left: 16px;
   z-index: 22;
-  width: min(var(--drawer-width), calc(100vw - 24px));
+  width: min(var(--drawer-width), calc(100% - 24px));
   max-height: calc(100% - 32px);
   display: flex;
   flex-direction: column;

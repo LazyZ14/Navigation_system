@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Only the browser and external SDK are replaced; the page, reducer and engines run together.
 class Element {
-  style: Record<string, string> = {};
+  style: Record<string, any> = { setProperty: (key: string, value: string) => { this.style[key] = value; } };
+  clientWidth = 1200;
+  clientHeight = 800;
+  getBoundingClientRect() { return { left: 0, width: this.clientWidth }; }
   classList = { toggle: vi.fn(), add: vi.fn(), remove: vi.fn() };
   children: Element[] = [];
   listeners: Record<string, ((e: any) => void)[]> = {};
@@ -50,6 +53,7 @@ function poi(name: string, lon = 113.59) {
   return { id: name, name, address: "测试地址", location: { getLng: () => lon, getLat: () => 22.37 } };
 }
 let elements: Map<string, Element>;
+let windowListeners: Record<string, ((e: any) => void)[]>;
 const el = (id: string) => elements.get(id)!;
 async function boot() {
   await import("../amap-main");
@@ -60,6 +64,19 @@ function preview() {
   sdk.searches.at(-1).callback("complete", { routes: [route()] });
 }
 function start() { preview(); el("#btn-start-navigation").click(); }
+async function startLive(width = 1200) {
+  await boot(); el("#btn-mode-live").click();
+  el("#workspace-shell").clientWidth = width;
+  const { gcj02ToWgs84 } = await import("../coord-transform");
+  sdk.sockets.at(-1).onmessage({ data: JSON.stringify({
+    device_id: "synthetic", stream_id: "test", sequence: 1,
+    ...gcj02ToWgs84(22.37, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
+    timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
+  }) });
+  sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
+  sdk.searches.at(-1).callback("complete", { routes: [route()] });
+  el("#btn-start-navigation").click();
+}
 function stage(name: string, lon = 113.60) {
   el("#input-staged-keyword").value = name;
   el("#btn-staged-search").click();
@@ -71,14 +88,79 @@ beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers();
   sdk.sockets = []; sdk.searches = []; sdk.pois = []; sdk.geolocations = []; sdk.paths = []; sdk.mapClick = null;
   elements = new Map();
+  windowListeners = {};
   vi.stubGlobal("document", { querySelector: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return el(id); }, createElement: () => new Element() });
-  vi.stubGlobal("window", { location: { search: "", protocol: "http:", host: "localhost", href: "http://localhost/amap.html" }, localStorage: { getItem: () => null, setItem() {} }, history: { replaceState() {} }, addEventListener() {} });
+  vi.stubGlobal("window", { location: { search: "", protocol: "http:", host: "localhost", href: "http://localhost/amap.html" }, localStorage: { getItem: () => null, setItem() {} }, history: { replaceState() {} }, addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); } });
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ active: false }) })));
   vi.stubGlobal("WebSocket", class { constructor() { sdk.sockets.push(this); } close() {} });
 });
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("navigation page integration", () => {
+  it.each([490, 640])("clamps a saved split on initial navigation in a %ipx container", async width => {
+    window.localStorage.getItem = () => "0.7";
+    await startLive(width);
+    const ratio = Number(el("#workspace-shell").style["--split-ratio"]);
+    expect(width * ratio).toBeGreaterThanOrEqual(239.9);
+    expect(width * (1 - ratio) - 10).toBeGreaterThanOrEqual(239.9);
+  });
+  it("clamps the saved ratio on entering split and restoring from fullscreen at a narrower width", async () => {
+    window.localStorage.getItem = () => "0.7";
+    await startLive();
+    el("#workspace-shell").clientWidth = 640;
+    // A resize in fullscreen must also be respected when restoring the map.
+    el("#btn-video-fullscreen").click();
+    windowListeners.resize.forEach(fn => fn({}));
+    el("#btn-video-fullscreen").click();
+    const ratio = Number(el("#workspace-shell").style["--split-ratio"]);
+    expect(640 * (1 - ratio) - 10).toBeGreaterThanOrEqual(239.9);
+  });
+
+  it.each(["pointercancel", "lostpointercapture"])("ends splitter dragging on %s", async event => {
+    await startLive();
+    const divider = el("#split-divider");
+    divider.listeners.pointerdown[0]({ pointerId: 1 });
+    windowListeners.pointermove.forEach(fn => fn({ pointerId: 1, clientX: 600 }));
+    const before = el("#workspace-shell").style["--split-ratio"];
+    (event === "pointercancel" ? windowListeners[event] : divider.listeners[event])?.forEach(fn => fn({ pointerId: 1 }));
+    windowListeners.pointermove.forEach(fn => fn({ pointerId: 1, clientX: 800 }));
+    expect(el("#workspace-shell").style["--split-ratio"]).toBe(before);
+  });
+  it.each(["demo", "live"])("uses the next maneuver distance on a long %s route, including recenter", async mode => {
+    const { MapCameraController } = await import("../adapters/map-camera-controller");
+    const compute = vi.spyOn(MapCameraController.prototype, "computeFollowFrame");
+    await boot();
+    const { gcj02ToWgs84 } = await import("../coord-transform");
+    let sequence = 0;
+    const fix = () => sdk.sockets.at(-1).onmessage({ data: JSON.stringify({
+      device_id: "synthetic", stream_id: "test", sequence: ++sequence,
+      ...gcj02ToWgs84(22.37, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
+      timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
+    }) });
+    if (mode === "live") {
+      el("#btn-mode-live").click(); fix();
+      sdk.mapClick({ lnglat: { getLng: () => 113.60, getLat: () => 22.38 } });
+    } else el("#btn-use-preset").click();
+    sdk.searches.at(-1).callback("complete", { routes: [{ distance: 4000, time: 400, steps: [
+      { instruction: "前方左转", path: [[113.58, 22.37], [113.581, 22.37]] },
+      { instruction: "继续直行", path: [[113.581, 22.37], [113.581, 22.40]] },
+    ] }] });
+    el("#btn-start-navigation").click();
+    if (mode === "live") fix(); else vi.advanceTimersByTime(1000);
+    const distance = compute.mock.calls.at(-1)![0].distanceToNextManeuverM;
+    expect(distance).toBeGreaterThan(0);
+    expect(distance).toBeLessThan(150);
+    el("#btn-map-overview").click(); el("#btn-map-recenter").click();
+    expect(compute.mock.calls.at(-1)![0].distanceToNextManeuverM).toBe(distance);
+  });
+
+  it("recenters immediately on the restarted Demo position", async () => {
+    const { MapCameraController } = await import("../adapters/map-camera-controller");
+    const compute = vi.spyOn(MapCameraController.prototype, "computeFollowFrame");
+    await boot(); start(); vi.advanceTimersByTime(10_000);
+    el("#btn-demo-restart").click(); el("#btn-map-recenter").click();
+    expect(compute.mock.calls.at(-1)![0].vehicleGcj.lon).toBeCloseTo(113.58, 6);
+  });
   it.each(["demo", "live"])("previews a chosen POI once the first %s origin arrives", async mode => {
     await boot();
     if (mode === "live") el("#btn-mode-live").click();
@@ -219,5 +301,46 @@ describe("navigation page integration", () => {
     el("#btn-mode-live").click();
     sdk.geolocations[0]("complete", { position: { lng: 113.6, lat: 22.4 } });
     expect(el("#points-status").innerHTML).toContain("等待手机/GNSS");
+  });
+
+  it("enters live split on Live Start, toggles video fullscreen, and preserves 2D/3D across overview & recenter (Phase 2)", async () => {
+    await boot();
+    el("#btn-mode-live").click();
+    const { gcj02ToWgs84 } = await import("../coord-transform");
+    const wgs = gcj02ToWgs84(22.37, 113.58);
+    sdk.sockets.at(-1).onmessage({
+      data: JSON.stringify({
+        device_id: "synthetic",
+        stream_id: "test",
+        sequence: 1,
+        ...wgs,
+        accuracy_m: 5,
+        speed_mps: 10,
+        heading_deg: 90,
+        timestamp: new Date().toISOString(),
+        received_at: new Date().toISOString(),
+      }),
+    });
+    sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
+    sdk.searches.at(-1).callback("complete", { routes: [route()] });
+    el("#btn-start-navigation").click();
+
+    // Live Start opens split divider & vision pane
+    expect(el("#split-divider").style.display).toBe("flex");
+    expect(el("#vision-pane").style.display).toBe("flex");
+
+    // Toggle video fullscreen on & off
+    el("#btn-video-fullscreen").click();
+    expect(el("#split-divider").style.display).toBe("none");
+    expect(el("#vision-pane").style.display).toBe("flex");
+    el("#btn-video-fullscreen").click();
+    expect(el("#split-divider").style.display).toBe("flex");
+
+    // Switch 3D -> 2D, enter overview, then recenter -> 2D persists
+    el("#btn-map-perspective").click();
+    expect(el("#btn-map-perspective").textContent).toContain("2D");
+    el("#btn-map-overview").click();
+    el("#btn-map-recenter").click();
+    expect(el("#btn-map-perspective").textContent).toContain("2D");
   });
 });
