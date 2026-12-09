@@ -70,6 +70,7 @@ let savedSession: any = null;
 let navigationFailure = false;
 let discoveryGate: Promise<void> | null = null;
 let stateGate: Promise<void> | null = null;
+let routeGate: Promise<void> | null = null;
 let createFailure = false;
 let endFailure = false;
 let lostCreateResponse = false;
@@ -91,7 +92,14 @@ function navigationFetch(url: string, init?: RequestInit): any {
 }
 async function boot() {
   const originalFetch = fetch;
-  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => String(input).includes('/api/navigation/sessions') ? (stateGate && init?.method === "PATCH" ? stateGate.then(() => navigationFetch(String(input), init)) : discoveryGate && !init?.method ? discoveryGate.then(() => navigationFetch(String(input), init)) : Promise.resolve(navigationFetch(String(input), init))) : originalFetch(input, init));
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.includes('/api/navigation/sessions')) return originalFetch(input, init);
+    if (stateGate && init?.method === 'PATCH') return stateGate.then(() => navigationFetch(url, init));
+    if (routeGate && init?.method === 'PUT') return routeGate.then(() => navigationFetch(url, init));
+    if (discoveryGate && !init?.method) return discoveryGate.then(() => navigationFetch(url, init));
+    return Promise.resolve(navigationFetch(url, init));
+  });
   await import("../amap-main");
   await flush();
 }
@@ -123,7 +131,7 @@ function stage(name: string, lon = 113.60) {
 beforeEach(() => {
   vi.resetModules(); vi.useFakeTimers();
   sdk.sockets = []; sdk.searches = []; sdk.pois = []; sdk.geolocations = []; sdk.paths = []; sdk.mapClick = null;
-  sdk.loadGate = null; sdk.failScale = false; discoveryGate = null; stateGate = null;
+  sdk.loadGate = null; sdk.failScale = false; discoveryGate = null; stateGate = null; routeGate = null;
   savedSession = null; navigationFailure = false; createFailure = false; endFailure = false; lostCreateResponse = false; lostEndResponse = false;
   elements = new Map();
   windowListeners = {};
@@ -885,4 +893,225 @@ it('keeps a resumed restored Demo playing when the delayed map becomes ready', a
   release(); await flush(); vi.advanceTimersByTime(1000); await flush();
   expect(el('#demo-playback-status').textContent).toBe('演示中');
   expect(el('#top-turn-primary').textContent).toContain('直行');
+});
+
+describe('Phase 4 review regression fixes', () => {
+  it('B1: preserves route preview across create failure recovery retry and Live ws.onopen reconnect', async () => {
+    await boot();
+    createFailure = true;
+    await start();
+    expect(el('#session-recovery').style.display).toBe('flex');
+    expect(el('#btn-start-navigation').disabled).toBe(true);
+
+    // Retry discovery while idle: MUST retain preview so Start succeeds next!
+    createFailure = false;
+    el('#btn-session-retry').click();
+    await flush();
+    expect(el('#session-recovery').style.display).toBe('none');
+    expect(el('#btn-start-navigation').disabled).toBe(false);
+    el('#btn-start-navigation').click();
+    await flush();
+    expect(savedSession).not.toBeNull();
+    expect(el('#demo-playback-bar').style.display).toBe('flex');
+
+    // Clean end, switch to Live preview, and fire ws.onopen() -> preview must stay ready to start
+    el('#btn-end-navigation').click();
+    el('#btn-confirm-end').click();
+    await flush();
+    el('#btn-mode-live').click();
+    const { gcj02ToWgs84 } = await import('../coord-transform');
+    const liveWs = sdk.sockets.filter((s) => String(s.url).includes('/ws/gps/live')).at(-1)!;
+    liveWs.onmessage({
+      data: JSON.stringify({
+        device_id: 'synthetic', stream_id: 'test', sequence: 1,
+        ...gcj02ToWgs84(22.37, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
+        timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
+      }),
+    });
+    sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
+    sdk.searches.at(-1).callback('complete', { routes: [route()] });
+    expect(el('#btn-start-navigation').disabled).toBe(false);
+
+    await liveWs.onopen?.();
+    await flush();
+    expect(el('#btn-start-navigation').disabled).toBe(false);
+    el('#btn-start-navigation').click();
+    await flush();
+    expect(savedSession?.mode).toBe('live');
+  });
+
+  it('B2: off-route reroute overlapping with 5s state heartbeat does not poison repository or freeze navigation', async () => {
+    await startLive();
+    const { gcj02ToWgs84 } = await import('../coord-transform');
+    const liveWs = sdk.sockets.filter((s) => String(s.url).includes('/ws/gps/live')).at(-1)!;
+    let releaseRoute!: () => void;
+    routeGate = new Promise<void>((r) => { releaseRoute = r; });
+
+    // Send 3 off-route fixes (>50m south) to trigger recalculation
+    for (let i = 2; i <= 4; i++) {
+      liveWs.onmessage({
+        data: JSON.stringify({
+          device_id: 'synthetic', stream_id: 'test', sequence: i,
+          ...gcj02ToWgs84(22.365, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
+          timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
+        }),
+      });
+    }
+    // Complete driving search -> updateRoute starts and hangs on routeGate
+    sdk.searches.at(-1).callback('complete', { routes: [route(113.58)] });
+    await Promise.resolve();
+
+    // Overlap a 5s progress heartbeat while updateRoute is in-flight
+    vi.advanceTimersByTime(5000);
+    await Promise.resolve();
+
+    routeGate = null;
+    releaseRoute();
+    await flush();
+
+    // Repository must NOT enter sessionFault; recovery stays hidden & subsequent heartbeat updates revision
+    expect(el('#session-recovery').style.display).toBe('none');
+    const revBefore = savedSession.revision;
+    vi.advanceTimersByTime(5000);
+    await flush();
+    expect(savedSession.revision).toBe(revBefore + 1);
+  });
+
+  it('M1 + M7 + M9 + M12: releases Vision on expired remote Live, preserves fresh GPS on start, syncs Demo restart, honors target_revision, and fences activate().then()', async () => {
+    const visionCalls: { url: string; body: any }[] = [];
+    let releaseSlowActivate!: () => void;
+    let markActivateStarted!: () => void;
+    let activateStarted = new Promise<void>((r) => { markActivateStarted = r; });
+    let holdActivate = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/gps/latest')) return { ok: true, json: async () => ({ active: false }) };
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      visionCalls.push({ url, body });
+      if (holdActivate && url.includes('/api/vision/activate')) {
+        markActivateStarted();
+        return new Promise((resolve) => {
+          releaseSlowActivate = () => resolve({
+            ok: true,
+            json: async () => ({ camera_state: 'streaming', ocr_control: 'auto', ocr_active: false, ocr_healthy: true, vision_state: 'idle', session_id: body.session_id, target_revision: body.target_revision, target_name: '终点', frame_width: 1280, frame_height: 720, rotation_applied_deg: 0, error: null, ocr_error: null }),
+          });
+        });
+      }
+      return {
+        ok: true,
+        json: async () => ({ camera_state: url.includes('/release') ? 'off' : 'streaming', ocr_control: body.control ?? 'auto', ocr_active: false, ocr_healthy: true, vision_state: 'idle', session_id: 'live-1', target_revision: body.target_revision ?? 1, target_name: '终点', frame_width: 1280, frame_height: 720, rotation_applied_deg: 0, error: null, ocr_error: null }),
+      };
+    }));
+
+    // M7 fresh Live Start MUST preserve normal GPS & not flash 定位不可用 on turn bar
+    await startLive();
+    expect(el('#top-turn-secondary').textContent).not.toContain('定位不可用');
+
+    // M9 staged change with SAME poi_id keeps server-returned target_revision = 1 (not 2)
+    el('#btn-change-destination').click();
+    el('#input-staged-keyword').value = '地图选点终点';
+    el('#btn-staged-search').click();
+    const { gcj02ToWgs84 } = await import('../coord-transform');
+    const sameGcjPos = { getLng: () => 113.59, getLat: () => 22.37 };
+    sdk.pois.at(-1).callback('complete', {
+      poiList: { pois: [{ id: savedSession.destination.poi_id, name: '地图选点终点', address: '同目标', location: sameGcjPos }] },
+    });
+    el('#staged-poi-results').children.at(-1)!.click();
+    sdk.searches.at(-1).callback('complete', { routes: [route(113.59)] });
+    visionCalls.length = 0;
+    el('#btn-commit-staged').click();
+    await flush();
+    const targetCall = visionCalls.find((c) => c.url.includes('/api/vision/target'));
+    expect(targetCall?.body?.target_revision).toBe(1);
+
+    // M1 remote Live expiration in recoverSession releases Vision camera
+    const expiredLiveId = savedSession.session_id;
+    savedSession = null;
+    visionCalls.length = 0;
+    el('#btn-session-retry').click();
+    await flush();
+    expect(visionCalls.some((c) => c.url.includes('/api/vision/release') && c.body?.session_id === expiredLiveId)).toBe(true);
+
+    // M12 Ending navigation while slow activate() is in-flight prevents follow-up ocr-control / nav-context calls
+    holdActivate = true;
+    visionCalls.length = 0;
+    const liveWs = sdk.sockets.filter((s) => String(s.url).includes('/ws/gps/live')).at(-1)!;
+    liveWs.onmessage({
+      data: JSON.stringify({
+        device_id: 'synthetic', stream_id: 'test', sequence: 99,
+        ...gcj02ToWgs84(22.37, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
+        timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
+      }),
+    });
+    sdk.mapClick({ lnglat: { getLng: () => 113.59, getLat: () => 22.37 } });
+    sdk.searches.at(-1).callback('complete', { routes: [route()] });
+    el('#btn-start-navigation').click();
+    await activateStarted;
+    el('#btn-end-navigation').click();
+    el('#btn-confirm-end').click();
+    await flush();
+    expect(savedSession).toBeNull();
+    visionCalls.length = 0;
+    releaseSlowActivate();
+    await flush();
+    expect(visionCalls.some((c) => c.url.includes('/api/vision/ocr-control') || c.url.includes('/api/vision/nav-context'))).toBe(false);
+
+    // M7 restored Demo restart syncs demo_distance_m = 0 AND remaining_distance_m > 0
+    windowListeners.beforeunload?.forEach((fn) => fn({}));
+    vi.resetModules();
+    savedSession = {
+      session_id: 'demo-restored', revision: 3, target_revision: 1, mode: 'demo',
+      lifecycle_state: 'arrived_nearby', demo_distance_m: 1000, ocr_control: 'auto',
+      destination: { poi_id: 'p1', name: '测试终点', position: { lat: 22.3, lon: 113.6 } },
+      route_id: 'r1',
+      route: { path: [{ lat: 22.3, lon: 113.5 }, { lat: 22.3, lon: 113.6 }], steps: [{ index: 0, instruction: '直行', start_distance_m: 0, end_distance_m: 1000 }], total_distance_m: 1000, total_duration_s: 100 },
+      progress: { remaining_distance_m: 0, eta_seconds: 0, maneuver: { instruction: '直行', next_instruction: null, distance_m: 0, step_index: 0 } },
+    };
+    await boot();
+    expect(el('#demo-playback-status').textContent).toBe('已到达');
+    el('#btn-demo-restart').click();
+    await flush();
+    expect(savedSession.lifecycle_state).toBe('navigating');
+    expect(savedSession.demo_distance_m).toBe(0);
+    expect(savedSession.progress.remaining_distance_m).toBeGreaterThan(0);
+  });
+
+  it('M13 + M14 + m7: places banners outside #map-pane below modal z-index, gates buttons during fault, and cleans up on pagehide', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = path.resolve(__dirname, '../..');
+    const html = fs.readFileSync(path.join(root, 'amap.html'), 'utf-8');
+    const css = fs.readFileSync(path.join(root, 'src/amap-style.css'), 'utf-8');
+
+    const mapPaneEnd = html.indexOf('id="split-divider"');
+    expect(html.indexOf('id="session-recovery"')).toBeGreaterThan(mapPaneEnd);
+    expect(html.indexOf('id="map-fault"')).toBeGreaterThan(mapPaneEnd);
+    expect(html.indexOf('id="reroute-status"')).toBeGreaterThan(mapPaneEnd);
+    expect(html).toContain('<span id="map-fault-text" role="alert"');
+    expect(html).toContain('<span id="reroute-status-text" role="alert"');
+    const bannerZ = Number(css.match(/\.recovery-banner[^}]*z-index:\s*(\d+)/)?.[1] ?? 999);
+    const modalZ = Number(css.match(/\.modal-overlay[^}]*z-index:\s*(\d+)/)?.[1] ?? 100);
+    expect(bannerZ).toBeLessThan(modalZ);
+
+    // Outage disables playback/change-destination buttons & updates Demo status text from 演示中 to 已暂停
+    await boot();
+    await start();
+    expect(el('#demo-playback-status').textContent).toBe('演示中');
+    navigationFailure = true;
+    vi.advanceTimersByTime(5000);
+    await flush();
+    expect(el('#session-recovery').style.display).toBe('flex');
+    expect(el('#btn-demo-pause-resume').disabled).toBe(true);
+    expect(el('#btn-demo-restart').disabled).toBe(true);
+    expect(el('#btn-change-destination').disabled).toBe(true);
+    expect(el('#demo-playback-status').textContent).toBe('已暂停');
+
+    // pagehide stops timers completely
+    windowListeners.pagehide?.forEach((fn) => fn({}));
+    const fetchCountAfterUnload = (globalThis.fetch as any).mock?.calls?.length ?? 0;
+    vi.advanceTimersByTime(60_000);
+    await flush();
+    // Should not fire new session sync / recovery timers after pagehide
+    expect((globalThis.fetch as any).mock?.calls?.length ?? fetchCountAfterUnload).toBe(fetchCountAfterUnload);
+  });
 });

@@ -483,4 +483,102 @@ describe("navigation-reducer (Phase 1A pure state machine)", () => {
     expect(backFromTuple.lat).toBeCloseTo(ORIGIN_WGS84.lat, 5);
     expect(backFromTuple.lon).toBeCloseTo(ORIGIN_WGS84.lon, 5);
   });
+
+  it("enforces Live/Demo isolation, preserves backendConnected/GPS when requested, handles DEMO_RESTART after restore, and honors explicit targetRevision", () => {
+    let base = createInitialAppState({ appMode: "live" });
+    base = navigationReducer(base, { type: "BACKEND_CONNECTION_CHANGED", connected: true });
+    base = navigationReducer(base, {
+      type: "LIVE_GPS_UPDATED",
+      level: "normal",
+      accuracyM: 6,
+      ageMs: 20,
+      positionWgs84: ORIGIN_WGS84,
+      headingDeg: 90,
+    });
+
+    // Live restore with preserveGps retains backendConnected & validated GPS and rejects demoPlayback leakage
+    const restoredLive = navigationReducer(base, {
+      type: "RESTORE_NAVIGATION",
+      mode: "live",
+      arrived: false,
+      preserveGps: true,
+      session: {
+        sessionId: "live-1",
+        targetRevision: 1,
+        destination: DEST_A,
+        routeId: "r-live",
+        remainingDistanceM: 500,
+        etaSeconds: 50,
+        maneuver: null,
+        arrivedNoticeVisible: false,
+        rerouting: false,
+        rerouteError: null,
+      },
+      demoPlayback: {
+        status: "playing",
+        stepIndex: 2,
+        distanceAlongM: 99,
+        currentPositionWgs84: ORIGIN_WGS84,
+        headingDeg: 45,
+      },
+      ocrControl: "on",
+    });
+    expect(restoredLive.gpsHealth.backendConnected).toBe(true);
+    expect(restoredLive.gpsHealth.level).toBe("normal");
+    expect(restoredLive.demoPlayback.status).toBe("idle");
+    expect(restoredLive.demoPlayback.distanceAlongM).toBe(0);
+    expect(restoredLive.ocr.control).toBe("on");
+
+    // Demo restore forces ocr.control = "auto" even if payload carries "off"
+    const restoredDemo = navigationReducer(base, {
+      type: "RESTORE_NAVIGATION",
+      mode: "demo",
+      arrived: true,
+      session: {
+        sessionId: "demo-1",
+        targetRevision: 1,
+        destination: DEST_A,
+        routeId: "r-demo",
+        remainingDistanceM: 0,
+        etaSeconds: 0,
+        maneuver: null,
+        arrivedNoticeVisible: true,
+        rerouting: false,
+        rerouteError: null,
+      },
+      demoPlayback: {
+        status: "arrived",
+        stepIndex: 0,
+        distanceAlongM: 1200,
+        currentPositionWgs84: DEST_A.position,
+        headingDeg: 90,
+      },
+      ocrControl: "off",
+    });
+    expect(restoredDemo.ocr.control).toBe("auto");
+    expect(restoredDemo.layout.viewMode).toBe("single_map");
+
+    // DEMO_RESTART after restore updates origin, remainingDistanceM, etaSeconds, and maneuver
+    const restarted = navigationReducer(restoredDemo, {
+      type: "DEMO_RESTART",
+      originWgs84: ORIGIN_WGS84,
+      remainingDistanceM: 1200,
+      etaSeconds: 120,
+      maneuver: { instruction: "沿合成北路出发", stepIndex: 0 },
+    });
+    expect(restarted.lifecycle).toBe("navigating");
+    expect(restarted.demoPlayback.status).toBe("playing");
+    expect(restarted.demoPlayback.distanceAlongM).toBe(0);
+    expect(restarted.demoPlayback.currentPositionWgs84).toEqual(ORIGIN_WGS84);
+    expect(restarted.activeSession?.remainingDistanceM).toBe(1200);
+    expect(restarted.activeSession?.etaSeconds).toBe(120);
+    expect(restarted.activeSession?.maneuver?.instruction).toBe("沿合成北路出发");
+
+    // COMMIT_STAGED_CHANGE honors server-authoritative targetRevision when destination did not change
+    let staged = navigationReducer(restoredLive, { type: "BEGIN_STAGED_CHANGE" });
+    staged = navigationReducer(staged, { type: "STAGED_ROUTE_STARTED", destination: DEST_A, requestToken: 1 });
+    staged = navigationReducer(staged, { type: "STAGED_ROUTE_RESOLVED", requestToken: 1, routes: [ROUTE_A1] });
+    const sameTargetCommit = navigationReducer(staged, { type: "COMMIT_STAGED_CHANGE", targetRevision: 1 });
+    expect(sameTargetCommit.activeSession?.targetRevision).toBe(1);
+  });
 });

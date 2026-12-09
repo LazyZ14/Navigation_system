@@ -196,7 +196,15 @@ export interface VisionEventFence {
 }
 
 export type Action =
-  | { type: "RESTORE_NAVIGATION"; mode: AppMode; session: ActiveSessionSlice; demoPlayback: DemoPlaybackSlice; ocrControl: OcrControlMode; arrived: boolean }
+  | {
+      type: "RESTORE_NAVIGATION";
+      mode: AppMode;
+      session: ActiveSessionSlice;
+      demoPlayback: DemoPlaybackSlice;
+      ocrControl: OcrControlMode;
+      arrived: boolean;
+      preserveGps?: boolean;
+    }
   | { type: "SET_APP_MODE"; mode: AppMode }
   | { type: "SET_SEARCH_INPUT_MODE"; inputMode: "text" | "voice" }
   | { type: "SEARCH_STARTED"; query: string; requestToken: number }
@@ -234,10 +242,16 @@ export type Action =
   | { type: "STAGED_ROUTE_FAILED"; requestToken: number; error: string }
   | { type: "SELECT_STAGED_ROUTE"; index: number }
   | { type: "CANCEL_STAGED_CHANGE" }
-  | { type: "COMMIT_STAGED_CHANGE" }
+  | { type: "COMMIT_STAGED_CHANGE"; targetRevision?: number }
   | { type: "DEMO_PAUSE" }
   | { type: "DEMO_RESUME" }
-  | { type: "DEMO_RESTART" }
+  | {
+      type: "DEMO_RESTART";
+      originWgs84?: Wgs84Position | null;
+      remainingDistanceM?: number | null;
+      etaSeconds?: number | null;
+      maneuver?: NavigationManeuver | null;
+    }
   | {
       type: "DEMO_TICK";
       stepIndex: number;
@@ -290,7 +304,12 @@ export interface OcrModeContext {
  */
 export interface CameraPort {
   prewarm(): Promise<void>;
-  activate(sessionId: string, targetRevision: number, target: PoiDestination): Promise<void>;
+  activate(
+    sessionId: string,
+    targetRevision: number,
+    target: PoiDestination,
+    ocrControl?: OcrControlMode,
+  ): Promise<boolean>;
   updateTarget(sessionId: string, targetRevision: number, target: PoiDestination): Promise<void>;
   setOcrMode(mode: OcrControlMode, context?: OcrModeContext): Promise<void>;
   updateNavContext(
@@ -306,7 +325,7 @@ export interface CameraPort {
 
 export const noopCameraPort: CameraPort = {
   prewarm: async () => {},
-  activate: async () => {},
+  activate: async () => false,
   updateTarget: async () => {},
   setOcrMode: async () => {},
   updateNavContext: async () => true,

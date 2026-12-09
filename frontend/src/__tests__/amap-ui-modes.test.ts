@@ -132,14 +132,90 @@ describe("amap dual-mode UI & transport helpers", () => {
       vi.advanceTimersByTime(1000);
       expect(FakeWebSocket.instances).toHaveLength(2);
 
-      // Switching back to demo calls stop(): closes active WS and cancels timers
-      client.stop();
-      expect(FakeWebSocket.instances[1].closed).toBe(true);
-      const hbBefore = heartbeats;
-      vi.advanceTimersByTime(5000);
-      expect(heartbeats).toBe(hbBefore);
+    // Switching back to demo calls stop(): closes active WS and cancels timers
+    client.stop();
+    expect(FakeWebSocket.instances[1].closed).toBe(true);
+    const hbBefore = heartbeats;
+    vi.advanceTimersByTime(5000);
+    expect(heartbeats).toBe(hbBefore);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+  });
+
+  it("resumes frames after reconnect without onReconnect, ignores stopped/stale sockets, and preserves backoff when onReconnect fails", async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    const received: LiveGpsFixPayload[] = [];
+    const clientNoHook = new LiveGpsStreamClient({
+      wsUrl: "ws://test",
+      latestUrl: "/latest",
+      fetchImpl: vi.fn(async () => ({ ok: true, json: async () => ({ active: false }) })) as unknown as typeof fetch,
+      createWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+      onFix: (fix) => received.push(fix),
+      onHeartbeat() {},
+    });
+
+    try {
+      clientNoHook.start();
+      const ws1 = FakeWebSocket.instances[0];
+      ws1.onclose?.();
+      vi.advanceTimersByTime(1000);
+      const ws2 = FakeWebSocket.instances[1];
+      // Stale ws1.onclose or ws1.onmessage must not affect ws2
+      ws1.onclose?.();
+      ws2.onopen?.();
+      ws2.onmessage?.({ data: JSON.stringify({ ...SAMPLE_FIX, sequence: 99 }) });
+      expect(received).toHaveLength(1);
+      expect(received[0].sequence).toBe(99);
+
+      // stop() clears onopen and next start() resets acceptingFrames
+      clientNoHook.stop();
+      expect(ws2.onopen).toBeNull();
+      clientNoHook.start();
+      const ws3 = FakeWebSocket.instances[2];
+      ws3.onmessage?.({ data: JSON.stringify({ ...SAMPLE_FIX, sequence: 100 }) });
+      expect(received).toHaveLength(2);
+      clientNoHook.stop();
+
+      // When onReconnect rejects, reconnectAttempt backoff grows instead of resetting to 1000ms
+      FakeWebSocket.instances = [];
+      let shouldFailReconnect = true;
+      const clientWithHook = new LiveGpsStreamClient({
+        wsUrl: "ws://test",
+        latestUrl: "/latest",
+        fetchImpl: vi.fn(async () => ({ ok: true, json: async () => ({ active: false }) })) as unknown as typeof fetch,
+        createWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+        onFix: (fix) => received.push(fix),
+        onHeartbeat() {},
+        onReconnect: async () => {
+          if (shouldFailReconnect) throw new Error("503");
+        },
+      });
+      clientWithHook.start();
+      const hookWs1 = FakeWebSocket.instances[0];
+      await hookWs1.onopen?.();
+      expect(hookWs1.closed).toBe(true);
+      hookWs1.onclose?.(); // attempt 1 -> schedules 1000ms
+      vi.advanceTimersByTime(1000);
       expect(FakeWebSocket.instances).toHaveLength(2);
+
+      const hookWs2 = FakeWebSocket.instances[1];
+      await hookWs2.onopen?.();
+      hookWs2.onclose?.(); // attempt 2 -> must wait 2000ms, NOT 1000ms
+      vi.advanceTimersByTime(1500);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      vi.advanceTimersByTime(500);
+      expect(FakeWebSocket.instances).toHaveLength(3);
+
+      // Succeeding resets backoff and ignores late close from stopped ws
+      shouldFailReconnect = false;
+      const hookWs3 = FakeWebSocket.instances[2];
+      await hookWs3.onopen?.();
+      clientWithHook.stop();
     } finally {
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });
@@ -169,34 +245,62 @@ describe("amap dual-mode UI & transport helpers", () => {
     expect(clearOverlay).not.toHaveBeenCalled();
     expect(guard.acceptOrCleanupStale(tokenNew, clearOverlay)).toBe(true);
   });
-});
 
-it('discards a latest-fix HTTP response from a superseded socket', async () => {
-  vi.useFakeTimers(); FakeWebSocket.instances = [];
-  let resolveLatest!: (body: any) => void;
-  const received = vi.fn();
-  const client = new LiveGpsStreamClient({wsUrl: 'ws://test', latestUrl: '/latest', onFix: received, onHeartbeat() {}, onReconnect: async () => {},
-    createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket,
-    fetchImpl: vi.fn(() => new Promise(resolve => { resolveLatest = resolve; })) as any});
-  try {
-    client.start(); FakeWebSocket.instances[0].onopen?.(); await Promise.resolve(); await Promise.resolve();
-    FakeWebSocket.instances[0].onclose?.();
-    resolveLatest({ok: true, json: async () => ({active: true, age_ms: 0, fix: SAMPLE_FIX})});
-    await Promise.resolve(); await Promise.resolve();
-    expect(received).not.toHaveBeenCalled();
-  } finally {client.stop(); vi.clearAllTimers(); vi.useRealTimers();}
-});
-it('includes HTTP response latency in the latest-fix age', async () => {
-  vi.useFakeTimers(); FakeWebSocket.instances = [];
-  let resolveLatest!: (body: any) => void;
-  const received = vi.fn();
-  const client = new LiveGpsStreamClient({wsUrl: 'ws://test', latestUrl: '/latest', onFix: received, onHeartbeat() {},
-    createWebSocket: url => new FakeWebSocket(url) as unknown as WebSocket,
-    fetchImpl: vi.fn(() => new Promise(resolve => { resolveLatest = resolve; })) as any});
-  try {
-    client.start(); vi.advanceTimersByTime(12000);
-    resolveLatest({ok: true, json: async () => ({active: true, age_ms: 50, fix: SAMPLE_FIX})});
-    await Promise.resolve(); await Promise.resolve();
-    expect(received.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(12050);
-  } finally {client.stop(); vi.clearAllTimers(); vi.useRealTimers();}
+  it("discards a latest-fix HTTP response from a superseded socket", async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    let resolveLatest!: (body: any) => void;
+    const received = vi.fn();
+    const client = new LiveGpsStreamClient({
+      wsUrl: "ws://test",
+      latestUrl: "/latest",
+      onFix: received,
+      onHeartbeat() {},
+      onReconnect: async () => {},
+      createWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+      fetchImpl: vi.fn(() => new Promise((resolve) => { resolveLatest = resolve; })) as any,
+    });
+    try {
+      client.start();
+      FakeWebSocket.instances[0].onopen?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      FakeWebSocket.instances[0].onclose?.();
+      resolveLatest({ ok: true, json: async () => ({ active: true, age_ms: 0, fix: SAMPLE_FIX }) });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(received).not.toHaveBeenCalled();
+    } finally {
+      client.stop();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("includes HTTP response latency in the latest-fix age", async () => {
+    vi.useFakeTimers();
+    FakeWebSocket.instances = [];
+    let resolveLatest!: (body: any) => void;
+    const received = vi.fn();
+    const client = new LiveGpsStreamClient({
+      wsUrl: "ws://test",
+      latestUrl: "/latest",
+      onFix: received,
+      onHeartbeat() {},
+      createWebSocket: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+      fetchImpl: vi.fn(() => new Promise((resolve) => { resolveLatest = resolve; })) as any,
+    });
+    try {
+      client.start();
+      vi.advanceTimersByTime(12000);
+      resolveLatest({ ok: true, json: async () => ({ active: true, age_ms: 50, fix: SAMPLE_FIX }) });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(received.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(12050);
+    } finally {
+      client.stop();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
 });

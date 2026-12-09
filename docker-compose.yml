@@ -8,6 +8,7 @@ services:
       NAVIGATION_DB_PATH: /data/navigation/sessions.sqlite3
       NAVIGATION_SESSION_TTL_S: "${NAVIGATION_SESSION_TTL_S:-3600}"
       GPS_MAX_ACTIVE_STREAMS: "${GPS_MAX_ACTIVE_STREAMS:-100}"
+      VISION_ALLOWED_ORIGINS: "${VISION_ALLOWED_ORIGINS:-}"
     volumes:
       - navigation-state:/data/navigation
     ports:

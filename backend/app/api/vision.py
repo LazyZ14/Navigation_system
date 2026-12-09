@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import hmac
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import StreamingResponse
 
+from app.api.origin import is_allowed_origin
 from app.config import Settings, get_settings
 from app.vision.models import (
     CameraLifecycleState,
@@ -20,17 +20,7 @@ from app.vision.models import (
 )
 from app.vision.stream_manager import VisionCapacityError, VisionStreamManager
 
-
-def _is_allowed_origin(origin: str | None, host_header: str | None, settings: Settings) -> bool:
-    if not origin:
-        return True
-    normalized = origin.strip()
-    if normalized in settings.vision_allowed_origins:
-        return True
-    parsed = urlparse(normalized)
-    if parsed.scheme in ("http", "https") and parsed.netloc and host_header:
-        return parsed.netloc.lower() == host_header.strip().lower()
-    return False
+_is_allowed_origin = is_allowed_origin
 
 
 def _has_valid_token(authorization: str | None, query_token: str | None, settings: Settings) -> bool:

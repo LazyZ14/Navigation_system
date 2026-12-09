@@ -105,7 +105,9 @@ export class DemoPlaybackEngine {
   }
 
   restore(distanceM: number, arrived = false): DemoPlaybackTick {
-    this.distanceAlongM = Math.min(this.totalLengthM, Math.max(0, distanceM));
+    this.distanceAlongM = arrived
+      ? this.totalLengthM
+      : Math.min(this.totalLengthM, Math.max(0, distanceM));
     this.status = arrived || this.distanceAlongM >= this.totalLengthM ? "arrived" : "paused";
     return this.sample();
   }

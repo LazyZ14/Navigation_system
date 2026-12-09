@@ -106,7 +106,7 @@ def get_settings() -> Settings:
     return Settings(
         gps_device_tokens=_load_gps_device_tokens(os.getenv("GPS_DEVICE_TOKENS_JSON")),
         gps_max_active_streams=int(os.getenv("GPS_MAX_ACTIVE_STREAMS", "100")),
-        navigation_db_path=os.getenv("NAVIGATION_DB_PATH", "data/navigation/sessions.sqlite3"),
+        navigation_db_path=os.getenv("NAVIGATION_DB_PATH", "").strip() or "data/navigation/sessions.sqlite3",
         navigation_session_ttl_s=_parse_finite_float(os.getenv("NAVIGATION_SESSION_TTL_S"), 3600.0, min_value=60.0),
         vision_source=os.getenv("VISION_SOURCE", "").strip(),
         vision_rotate=_parse_vision_rotate(os.getenv("VISION_ROTATE")),
