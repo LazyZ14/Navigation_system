@@ -67,7 +67,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   background: #64748b;
 }
 
-/* 右侧实景视频槽位（Phase 2 占位态，UI-09, UI-15, UI-39） */
+/* 右侧实景视频槽位（UI-09, UI-15~18, UI-25~28, UI-37, UI-39, UI-40） */
 .vision-pane {
   position: relative;
   flex: 1 1 auto;
@@ -81,13 +81,37 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   overflow: hidden;
 }
 
-.vision-pane-toolbar {
+.vision-overlay-top,
+.vision-overlay-bottom {
   position: absolute;
-  top: 14px;
+  left: 14px;
   right: 14px;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.vision-overlay-top {
+  top: 14px;
   z-index: 10;
+  align-items: flex-start;
+}
+
+.vision-overlay-bottom {
+  bottom: 14px;
+  z-index: 9;
+  align-items: flex-end;
+}
+
+.vision-pane-toolbar {
+  margin-left: auto;
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  pointer-events: auto;
 }
 
 .vision-tool-btn {
@@ -107,9 +131,183 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .vision-placeholder {
+  position: relative;
+  z-index: 6;
   text-align: center;
   max-width: 360px;
   padding: 20px;
+}
+
+.video-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0f172a;
+}
+
+.vision-video-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+}
+
+.vision-bbox-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.vision-bbox-box {
+  position: absolute;
+  border: 3px solid #22c55e;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.55), 0 4px 14px rgba(34, 197, 94, 0.35);
+  box-sizing: border-box;
+}
+
+.vision-bbox-label {
+  position: absolute;
+  left: -2px;
+  bottom: calc(100% + 4px);
+  background: #22c55e;
+  color: #052e16;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.video-hud-panel {
+  position: relative;
+  flex: 1 1 200px;
+  max-width: min(360px, 100%);
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  padding: 8px 12px;
+  color: #f8fafc;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.video-hud-top-left,
+.video-hud-bottom-left {
+  margin-right: auto;
+}
+
+.video-hud-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.video-hud-primary,
+.video-hud-dest-name {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.video-hud-secondary {
+  font-size: 12px;
+  color: #cbd5e1;
+  margin-top: 2px;
+}
+
+.video-hud-stale-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+
+.vision-first-lock-notice {
+  position: absolute;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 11;
+  background: rgba(21, 128, 61, 0.92);
+  color: #f0fdf4;
+  border: 1px solid rgba(134, 239, 172, 0.6);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.ocr-control-group {
+  display: inline-flex;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  backdrop-filter: blur(8px);
+}
+
+.ocr-mode-btn {
+  background: transparent;
+  color: #cbd5e1;
+  border: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ocr-mode-btn.active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.status-indicators-bar {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.status-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  backdrop-filter: blur(8px);
+}
+
+.status-pill.ok {
+  border-color: rgba(34, 197, 94, 0.65);
+  color: #bbf7d0;
+}
+
+.status-pill.warn {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fde68a;
+}
+
+.status-pill.error {
+  border-color: rgba(239, 68, 68, 0.7);
+  color: #fecaca;
 }
 
 .vision-placeholder-badge {
@@ -656,6 +854,15 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   transform: translateX(18px);
 }
 
+.status-error-text {
+  color: #ef4444;
+}
+
+.switch input:focus-visible + .slider {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
 /* Demo 底部极简播放控制条（UI-45, UI-46） */
 .demo-playback-bar {
   position: absolute;
@@ -807,6 +1014,10 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .poi-card {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  box-sizing: border-box;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
@@ -815,6 +1026,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.poi-card:focus-visible,
+.ocr-mode-btn:focus-visible,
+.vision-tool-btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
 }
 
 .poi-card:hover {

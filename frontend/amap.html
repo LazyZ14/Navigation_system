@@ -7,7 +7,7 @@
   </head>
   <body>
     <main id="app">
-      <!-- 主工作区容器：Phase 1B 为单地图，保留槽位供 Phase 2 接入分屏右栏 -->
+      <!-- 主工作区容器：默认单地图，实车导航分屏接入右侧实景视频 -->
       <div id="workspace-shell" class="workspace-shell single-map">
         <section id="map-pane" class="map-pane">
           <!-- 高德地图挂载容器 -->
@@ -54,10 +54,10 @@
 
               <!-- 双模式切换栏：实车实时导航 vs 手动演示 Demo（UI-04, UI-44 导航中锁定） -->
               <div class="mode-switch-bar" role="tablist" aria-label="导航工作模式">
-                <button id="btn-mode-live" class="mode-btn" type="button" data-mode="live">
+                <button id="btn-mode-live" class="mode-btn" type="button" role="tab" aria-selected="false" data-mode="live">
                   📡 实车实时导航
                 </button>
-                <button id="btn-mode-demo" class="mode-btn active" type="button" data-mode="demo">
+                <button id="btn-mode-demo" class="mode-btn active" type="button" role="tab" aria-selected="true" data-mode="demo">
                   🧪 手动演示 Demo
                 </button>
               </div>
@@ -124,10 +124,10 @@
                   <div class="section-header-row">
                     <div class="section-title" style="margin-bottom: 0;">目的地检索</div>
                     <div class="input-mode-toggle" role="group" aria-label="输入方式切换">
-                      <button id="btn-input-mode-text" class="input-mode-btn active" type="button">
+                      <button id="btn-input-mode-text" class="input-mode-btn active" type="button" aria-pressed="true">
                         文字
                       </button>
-                      <button id="btn-input-mode-voice" class="input-mode-btn" type="button">
+                      <button id="btn-input-mode-voice" class="input-mode-btn" type="button" aria-pressed="false">
                         语音
                       </button>
                     </div>
@@ -220,7 +220,7 @@
                       <div class="hint-text" style="margin: 0;">仅控制转向语音提示，独立于语音搜索</div>
                     </div>
                     <label class="switch">
-                      <input id="toggle-voice-guidance" type="checkbox" />
+                      <input id="toggle-voice-guidance" type="checkbox" aria-label="导航语音播报" />
                       <span class="slider"></span>
                     </label>
                   </div>
@@ -298,10 +298,10 @@
 
           <!-- 地图紧凑控制区（UI-38：全览与回正常显，2D/3D 与缩放收敛在更多菜单） -->
           <div id="map-controls-dock" class="map-controls-dock" aria-label="地图视角控制">
-            <button id="btn-map-overview" class="map-ctrl-btn" type="button" title="路线全览">
+            <button id="btn-map-overview" class="map-ctrl-btn" type="button" aria-pressed="false" title="路线全览">
               🗺 全览
             </button>
-            <button id="btn-map-recenter" class="map-ctrl-btn" type="button" title="回正跟随车辆">
+            <button id="btn-map-recenter" class="map-ctrl-btn" type="button" aria-pressed="true" title="回正跟随车辆">
               🎯 回正
             </button>
             <div class="map-more-wrap">
@@ -336,26 +336,80 @@
           role="separator"
           aria-orientation="vertical"
           aria-label="调整地图与视频分屏比例"
+          aria-valuemin="25"
+          aria-valuemax="70"
+          aria-valuenow="40"
           tabindex="0"
           style="display: none;"
         >
           <span class="split-divider-grip" aria-hidden="true"></span>
         </div>
 
-        <!-- 右侧实景视频与视觉 AR 槽位（Phase 2 占位态，UI-09, UI-15, UI-37, UI-39） -->
+        <!-- 右侧实景视频与视觉 AR 槽位（UI-09, UI-15~18, UI-25~28, UI-37, UI-39, UI-40） -->
         <section id="vision-pane" class="vision-pane" aria-label="实景视频视图" style="display: none;">
-          <div class="vision-pane-toolbar">
-            <button id="btn-split-reset" class="vision-tool-btn" type="button" title="恢复默认 40/60 分屏">
-              ↺ 恢复 40/60
-            </button>
-            <button id="btn-video-fullscreen" class="vision-tool-btn" type="button" title="切换视频全屏">
-              ⛶ 全屏视频
-            </button>
+          <div id="video-stage" class="video-stage">
+            <img
+              id="vision-video-img"
+              class="vision-video-img"
+              alt="实景摄像头画面"
+              style="display: none;"
+            />
+            <div id="vision-bbox-layer" class="vision-bbox-layer" aria-hidden="true">
+              <div id="vision-bbox-box" class="vision-bbox-box" style="display: none;">
+                <span id="vision-bbox-label" class="vision-bbox-label"></span>
+              </div>
+            </div>
           </div>
+
+          <div class="vision-overlay-top">
+            <!-- 固定左上角：下一步转向 HUD（UI-17, UI-18：固定于视频容器，不做 bbox 避让） -->
+            <div id="video-hud-maneuver" class="video-hud-panel video-hud-top-left" style="display: none;">
+              <div class="video-hud-title-row">
+                <span id="video-hud-maneuver-primary" class="video-hud-primary"></span>
+                <span id="video-hud-stale-badge" class="video-hud-stale-badge" style="display: none;">定位陈旧</span>
+              </div>
+              <div id="video-hud-maneuver-secondary" class="video-hud-secondary"></div>
+            </div>
+
+            <!-- 右上角工具栏：OCR AUTO/ON/OFF（UI-26）+ 分屏复位/全屏（UI-37, UI-39） -->
+            <div class="vision-pane-toolbar">
+              <div id="ocr-control-group" class="ocr-control-group" role="group" aria-label="视觉 OCR 模式">
+                <button id="btn-ocr-auto" class="ocr-mode-btn active" type="button" aria-pressed="true" data-ocr-mode="auto">AUTO</button>
+                <button id="btn-ocr-on" class="ocr-mode-btn" type="button" aria-pressed="false" data-ocr-mode="on">ON</button>
+                <button id="btn-ocr-off" class="ocr-mode-btn" type="button" aria-pressed="false" data-ocr-mode="off">OFF</button>
+              </div>
+              <button id="btn-split-reset" class="vision-tool-btn" type="button" title="恢复默认 40/60 分屏">
+                ↺ 恢复 40/60
+              </button>
+              <button id="btn-video-fullscreen" class="vision-tool-btn" type="button" aria-pressed="false" title="切换视频全屏">
+                ⛶ 全屏视频
+              </button>
+            </div>
+          </div>
+
+          <!-- 首次锁定一次性纯文本提示（UI-28：不重复播报、无提示音） -->
+          <div id="vision-first-lock-notice" class="vision-first-lock-notice" role="status" aria-live="polite" style="display: none;"></div>
+
+          <div class="vision-overlay-bottom">
+            <!-- 固定左下角：目的地与剩余距离/ETA HUD（UI-17, UI-18） -->
+            <div id="video-hud-destination" class="video-hud-panel video-hud-bottom-left" style="display: none;">
+              <div id="video-hud-dest-name" class="video-hud-dest-name"></div>
+              <div id="video-hud-dest-meta" class="video-hud-secondary"></div>
+            </div>
+
+            <!-- 紧凑三态状态指示器（UI-40：图标 + 文本 + 色调） -->
+            <div id="status-indicators-bar" class="status-indicators-bar" role="status" aria-label="系统状态" style="display: none;">
+              <span id="status-pill-gps" class="status-pill muted">GPS</span>
+              <span id="status-pill-camera" class="status-pill muted">摄像头</span>
+              <span id="status-pill-ocr" class="status-pill muted">OCR</span>
+            </div>
+          </div>
+
+          <!-- 摄像头不可用/未接入占位提示（UI-15：故障隔离，不中断导航与 HUD） -->
           <div id="vision-placeholder" class="vision-placeholder">
-            <div class="vision-placeholder-badge">📷 实景摄像头待接入（Phase 3）</div>
-            <div class="vision-placeholder-desc">
-              分屏与地图导航独立运行；摄像头未就绪或离线时，左侧导航与指引不受影响。
+            <div id="vision-placeholder-badge" class="vision-placeholder-badge">📷 正在连接实景摄像头...</div>
+            <div id="vision-placeholder-desc" class="vision-placeholder-desc">
+              分屏与地图导航独立运行；摄像头未就绪或离线时，左侧导航与视频指引保持可用。
             </div>
           </div>
         </section>
@@ -380,9 +434,9 @@
       </div>
 
       <!-- Key 配置模态弹窗 -->
-      <div id="key-modal" class="modal-overlay">
+      <div id="key-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="key-modal-title">
         <div class="modal-content">
-          <h3 style="margin-top: 0; font-size: 16px;">地图 API Key 与安全密钥配置</h3>
+          <h3 id="key-modal-title" style="margin-top: 0; font-size: 16px;">地图 API Key 与安全密钥配置</h3>
           <p style="font-size: 12px; color: #64748b;">
             已默认读取本地环境变量配置。如需临时更换，可在下方修改并保存。
           </p>

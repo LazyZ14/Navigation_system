@@ -1,8 +1,12 @@
 /**
- * Phase 1A Navigation State Machine Types & Port Interfaces (ADR-002, ADR-004).
+ * Navigation State Machine Types & Port Interfaces (ADR-002, ADR-003, ADR-004).
  * Internal & backend standard coordinate system is strictly WGS-84 ({ lat, lon }).
  * GCJ-02 is confined to the Amap boundary adapter.
  */
+
+export const DEFAULT_SPLIT_RATIO = 0.4;
+export const MIN_SPLIT_RATIO = 0.25;
+export const MAX_SPLIT_RATIO = 0.7;
 
 export type Wgs84Position = {
   readonly crs?: "WGS-84";
@@ -150,6 +154,12 @@ export interface OcrSlice {
   control: OcrControlMode;
   visionState: VisionObservationState;
   firstLockNotifiedRevision: number | null;
+  ocrActive: boolean;
+  ocrHealthy: boolean;
+  lockedBbox: { x1: number; y1: number; x2: number; y2: number } | null;
+  lockedTargetName: string | null;
+  frameWidth: number;
+  frameHeight: number;
 }
 
 export interface VoiceGuidanceSlice {
@@ -177,6 +187,12 @@ export interface VisionEventFence {
   targetRevision: number;
   visionState: VisionObservationState;
   frameAvailable: boolean;
+  bbox?: { x1: number; y1: number; x2: number; y2: number } | null;
+  targetName?: string | null;
+  frameWidth?: number;
+  frameHeight?: number;
+  ocrActive?: boolean;
+  ocrHealthy?: boolean;
 }
 
 export type Action =
@@ -251,18 +267,40 @@ export type Action =
   | { type: "CAMERA_STATE_CHANGED"; state: CameraState; error?: string | null }
   | { type: "SET_OCR_CONTROL"; control: OcrControlMode }
   | ({ type: "VISION_EVENT_RECEIVED" } & VisionEventFence)
+  | {
+      type: "VISION_STATUS_SYNCED";
+      sessionId: string;
+      ocrActive: boolean;
+      ocrHealthy: boolean;
+      visionState: VisionObservationState;
+    }
+  | { type: "VISION_STREAM_DISCONNECTED" }
   | { type: "SET_VOICE_GUIDANCE"; enabled: boolean };
 
+export interface OcrModeContext {
+  sessionId?: string;
+  remainingDistanceM?: number | null;
+  gpsHealth?: GpsHealthLevel;
+}
+
 /**
- * Port interface for Phase 3 Camera & Vision gateway.
- * Phase 1A/1B uses noopCameraPort so Demo never touches camera and Live wiring needs no rework.
+ * Port interface for Camera & Vision gateway (ADR-003).
+ * Demo mode never invokes CameraPort methods.
  */
 export interface CameraPort {
   prewarm(): Promise<void>;
   activate(sessionId: string, targetRevision: number, target: PoiDestination): Promise<void>;
   updateTarget(sessionId: string, targetRevision: number, target: PoiDestination): Promise<void>;
-  setOcrMode(mode: OcrControlMode): Promise<void>;
-  release(): Promise<void>;
+  setOcrMode(mode: OcrControlMode, context?: OcrModeContext): Promise<void>;
+  updateNavContext(
+    sessionId: string,
+    remainingDistanceM: number | null,
+    gpsHealth: GpsHealthLevel,
+  ): Promise<boolean>;
+  release(sessionId?: string): Promise<void>;
+  buildStreamUrl(cacheBustToken?: string | number): string;
+  startEventStream(explicitWsUrl?: string): void;
+  stopEventStream(): void;
 }
 
 export const noopCameraPort: CameraPort = {
@@ -270,12 +308,16 @@ export const noopCameraPort: CameraPort = {
   activate: async () => {},
   updateTarget: async () => {},
   setOcrMode: async () => {},
+  updateNavContext: async () => true,
   release: async () => {},
+  buildStreamUrl: () => "",
+  startEventStream: () => {},
+  stopEventStream: () => {},
 };
 
 /**
- * Port interface for Phase 4 authoritative Navigation Session repository (WGS-84 only).
- * Phase 1A/1B uses an in-memory adapter to avoid UI rewrites when HTTP persistence lands.
+ * Port interface for authoritative Navigation Session repository (WGS-84 only).
+ * Uses an in-memory adapter until HTTP session persistence lands in Phase 4.
  */
 export type NavigationProgress = Pick<ActiveSessionSlice, "remainingDistanceM" | "etaSeconds" | "maneuver" | "arrivedNoticeVisible">;
 

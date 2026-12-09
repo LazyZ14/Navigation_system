@@ -13,6 +13,7 @@ import {
   type LiveNavSnapshot,
 } from "./amap-live-controller";
 import {
+  canRenderLockedBboxFromState,
   canStartNavigation,
   canSwitchAppMode,
   createInitialAppState,
@@ -20,18 +21,21 @@ import {
 } from "./state/navigation-reducer";
 import { createNavigationStore } from "./state/navigation-store";
 import {
-  createInMemorySessionRepository,
-  noopCameraPort,
   type AppState,
+  type OcrControlMode,
   type PoiDestination,
   type RouteAlternative,
+  createInMemorySessionRepository,
 } from "./state/navigation-types";
 import {
   clampSplitRatio,
   DEFAULT_SPLIT_RATIO,
   deriveDemoPlaybackBarModel,
   deriveDrawerViewModel,
+  deriveSystemStatusIndicators,
   deriveTopTurnBarModel,
+  deriveVideoHudModel,
+  escapeHtml,
   formatEtaMinutes,
   formatRemainingDistance,
   loadSplitRatioPreference,
@@ -49,6 +53,8 @@ import {
 } from "./adapters/amap-map-adapter";
 import { DemoPlaybackEngine, type DemoPlaybackTick } from "./adapters/demo-playback-engine";
 import { MapCameraController } from "./adapters/map-camera-controller";
+import { MjpegVideoViewport, projectNormalizedBboxToContain } from "./adapters/video-viewport";
+import { VisionGatewayClient } from "./adapters/vision-gateway-client";
 
 export interface MapClickAction {
   target: "origin" | "destination";
@@ -259,6 +265,27 @@ function bootstrapAmapPage(): void {
   const mapContainerEl = document.querySelector<HTMLDivElement>("#amap-container")!;
   const splitDividerEl = document.querySelector<HTMLDivElement>("#split-divider")!;
   const visionPaneEl = document.querySelector<HTMLElement>("#vision-pane")!;
+  const videoStageEl = document.querySelector<HTMLDivElement>("#video-stage")!;
+  const visionVideoImg = document.querySelector<HTMLImageElement>("#vision-video-img")!;
+  const visionBboxBox = document.querySelector<HTMLDivElement>("#vision-bbox-box")!;
+  const visionBboxLabel = document.querySelector<HTMLSpanElement>("#vision-bbox-label")!;
+  const videoHudManeuver = document.querySelector<HTMLDivElement>("#video-hud-maneuver")!;
+  const videoHudManeuverPrimary = document.querySelector<HTMLSpanElement>("#video-hud-maneuver-primary")!;
+  const videoHudManeuverSecondary = document.querySelector<HTMLDivElement>("#video-hud-maneuver-secondary")!;
+  const videoHudStaleBadge = document.querySelector<HTMLSpanElement>("#video-hud-stale-badge")!;
+  const videoHudDestination = document.querySelector<HTMLDivElement>("#video-hud-destination")!;
+  const videoHudDestName = document.querySelector<HTMLDivElement>("#video-hud-dest-name")!;
+  const videoHudDestMeta = document.querySelector<HTMLDivElement>("#video-hud-dest-meta")!;
+  const visionFirstLockNotice = document.querySelector<HTMLDivElement>("#vision-first-lock-notice")!;
+  const btnOcrAuto = document.querySelector<HTMLButtonElement>("#btn-ocr-auto")!;
+  const btnOcrOn = document.querySelector<HTMLButtonElement>("#btn-ocr-on")!;
+  const btnOcrOff = document.querySelector<HTMLButtonElement>("#btn-ocr-off")!;
+  const statusIndicatorsBar = document.querySelector<HTMLDivElement>("#status-indicators-bar")!;
+  const statusPillGps = document.querySelector<HTMLSpanElement>("#status-pill-gps")!;
+  const statusPillCamera = document.querySelector<HTMLSpanElement>("#status-pill-camera")!;
+  const statusPillOcr = document.querySelector<HTMLSpanElement>("#status-pill-ocr")!;
+  const visionPlaceholderEl = document.querySelector<HTMLDivElement>("#vision-placeholder")!;
+  const visionPlaceholderBadge = document.querySelector<HTMLDivElement>("#vision-placeholder-badge")!;
   const btnSplitReset = document.querySelector<HTMLButtonElement>("#btn-split-reset")!;
   const btnVideoFullscreen = document.querySelector<HTMLButtonElement>("#btn-video-fullscreen")!;
 
@@ -371,8 +398,39 @@ function bootstrapAmapPage(): void {
   // 核心适配器、端口与状态 Store
   const mapAdapter = new AmapMapAdapter();
   const cameraController = new MapCameraController();
-  const cameraPort = noopCameraPort;
   const sessionRepo = createInMemorySessionRepository();
+  const cameraPort = new VisionGatewayClient({
+    onCameraStateChange: (cameraState, error) => {
+      store.dispatch({ type: "CAMERA_STATE_CHANGED", state: cameraState, error: error ?? null });
+    },
+    onVisionEvent: (event) => {
+      store.dispatch({
+        type: "VISION_EVENT_RECEIVED",
+        sessionId: event.session_id,
+        targetRevision: event.target_revision,
+        visionState: event.state,
+        frameAvailable: event.frame_available,
+        bbox: event.bbox,
+        targetName: event.target_name,
+        frameWidth: event.frame_width,
+        frameHeight: event.frame_height,
+        ocrActive: event.ocr_active,
+        ocrHealthy: event.ocr_healthy,
+      });
+    },
+    onVisionStatusSync: (sync) => {
+      store.dispatch({
+        type: "VISION_STATUS_SYNCED",
+        sessionId: sync.sessionId,
+        ocrActive: sync.ocrActive,
+        ocrHealthy: sync.ocrHealthy,
+        visionState: sync.visionState,
+      });
+    },
+    onEventStreamDisconnected: () => {
+      store.dispatch({ type: "VISION_STREAM_DISCONNECTED" });
+    },
+  });
 
   const initialMode: AmapAppMode =
     new URLSearchParams(window.location.search).get("mode") === "live" ? "live" : "demo";
@@ -389,6 +447,7 @@ function bootstrapAmapPage(): void {
 
   let lastRenderedViewMode = store.getState().layout.viewMode;
   let lastRenderedSplitRatio = store.getState().layout.splitRatio;
+  let lastAppliedCssSplitRatio = -1;
   let lastVehicleGcj: GcjPoint | null = null;
   let lastVehicleHeadingDeg: number | null = null;
   let lastVehicleSpeedMps: number | null = null;
@@ -412,6 +471,101 @@ function bootstrapAmapPage(): void {
 
   let demoEngine: DemoPlaybackEngine | null = null;
   let demoTimer: ReturnType<typeof setInterval> | null = null;
+  let firstLockTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastNotifiedLockKey: string | null = null;
+  let lastPushedNavContextKey = "";
+  let lastPushedNavContextAt = 0;
+
+  function clearFirstLockNotice(): void {
+    if (firstLockTimer !== null) {
+      clearTimeout(firstLockTimer);
+      firstLockTimer = null;
+    }
+    visionFirstLockNotice.style.display = "none";
+  }
+
+  function setStatusTextChild(container: HTMLElement, text: string): void {
+    container.innerHTML = "";
+    const div = document.createElement("div");
+    div.className = "status-text";
+    div.textContent = text;
+    container.appendChild(div);
+  }
+
+  function setErrorTextChild(target: HTMLElement, text: string): void {
+    target.innerHTML = "";
+    target.textContent = "";
+    const span = document.createElement("span");
+    span.className = "status-error-text";
+    span.textContent = text;
+    target.appendChild(span);
+  }
+
+  function hasValidPoiLocation(poi: any): boolean {
+    return (
+      typeof poi?.location?.getLng === "function" &&
+      typeof poi?.location?.getLat === "function"
+    );
+  }
+
+  function createPoiCardButton(index: number, poi: any): HTMLButtonElement {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "poi-card";
+    const header = document.createElement("div");
+    header.className = "poi-card-header";
+    const titleEl = document.createElement("span");
+    titleEl.className = "poi-card-title";
+    titleEl.textContent = `${index + 1}. ${poi.name ?? "未知地点"}`;
+    const distEl = document.createElement("span");
+    distEl.className = "poi-card-distance";
+    distEl.textContent = poi.distance ? `${Math.round(poi.distance)} 米` : "附近";
+    header.appendChild(titleEl);
+    header.appendChild(distEl);
+    const addrEl = document.createElement("div");
+    addrEl.className = "poi-card-address";
+    addrEl.textContent = poi.address || poi.type || "暂无具体门牌地址";
+    card.appendChild(header);
+    card.appendChild(addrEl);
+    return card;
+  }
+
+  let videoViewport: MjpegVideoViewport;
+
+  function renderVisionBbox(state: AppState): void {
+    const session = state.activeSession;
+    if (!canRenderLockedBboxFromState(state) || !session || !state.ocr.lockedBbox) {
+      visionBboxBox.style.display = "none";
+      return;
+    }
+
+    const frameW = state.ocr.frameWidth || visionVideoImg.naturalWidth || 0;
+    const frameH = state.ocr.frameHeight || visionVideoImg.naturalHeight || 0;
+    const containerSize = videoViewport.getContainerSize();
+    const projected = projectNormalizedBboxToContain(
+      state.ocr.lockedBbox,
+      { width: frameW, height: frameH },
+      containerSize,
+    );
+    if (!projected) {
+      visionBboxBox.style.display = "none";
+      return;
+    }
+
+    visionBboxBox.style.display = "block";
+    visionBboxBox.style.left = `${projected.x.toFixed(1)}px`;
+    visionBboxBox.style.top = `${projected.y.toFixed(1)}px`;
+    visionBboxBox.style.width = `${projected.width.toFixed(1)}px`;
+    visionBboxBox.style.height = `${projected.height.toFixed(1)}px`;
+    visionBboxLabel.textContent = state.ocr.lockedTargetName || session.destination.name;
+  }
+
+  videoViewport = new MjpegVideoViewport({
+    imgEl: visionVideoImg,
+    stageEl: videoStageEl,
+    fallbackPaneEl: visionPaneEl,
+    onResize: () => renderVisionBbox(store.getState()),
+  });
 
   const searchGuard = new DrivingSearchGuard();
   let speechRecognitionInstance: any = null;
@@ -459,11 +613,15 @@ function bootstrapAmapPage(): void {
 
     // 1. 抽屉展开/收起（UI-10, UI-12, UI-56）
     controlPanelEl.classList.toggle("collapsed", drawerVm.isCollapsed);
+    controlPanelEl.setAttribute("aria-hidden", String(drawerVm.isCollapsed));
+    (controlPanelEl as HTMLElement & { inert: boolean }).inert = drawerVm.isCollapsed;
     btnDrawerReopen.style.display = drawerVm.isCollapsed ? "inline-flex" : "none";
 
     // 2. 模式切换按钮锁定（UI-04, UI-44）
     btnModeLive.classList.toggle("active", state.appMode === "live");
     btnModeDemo.classList.toggle("active", state.appMode === "demo");
+    btnModeLive.setAttribute("aria-selected", String(state.appMode === "live"));
+    btnModeDemo.setAttribute("aria-selected", String(state.appMode === "demo"));
     btnModeLive.disabled = drawerVm.modeSwitchDisabled;
     btnModeDemo.disabled = drawerVm.modeSwitchDisabled;
 
@@ -471,6 +629,8 @@ function bootstrapAmapPage(): void {
     const isVoiceMode = state.search.inputMode === "voice";
     btnInputModeText.classList.toggle("active", !isVoiceMode);
     btnInputModeVoice.classList.toggle("active", isVoiceMode);
+    btnInputModeText.setAttribute("aria-pressed", String(!isVoiceMode));
+    btnInputModeVoice.setAttribute("aria-pressed", String(isVoiceMode));
     textInputWrap.style.display = isVoiceMode ? "none" : "flex";
     voiceInputWrap.style.display = isVoiceMode ? "block" : "none";
 
@@ -532,12 +692,18 @@ function bootstrapAmapPage(): void {
     workspaceShellEl.classList.toggle("single-map", state.layout.viewMode === "single_map");
     workspaceShellEl.classList.toggle("live-split", isSplit);
     workspaceShellEl.classList.toggle("live-video-fullscreen", isVideoFull);
-    if (typeof workspaceShellEl.style.setProperty === "function") {
+    if (
+      typeof workspaceShellEl.style.setProperty === "function" &&
+      Math.abs(state.layout.splitRatio - lastAppliedCssSplitRatio) > 0.0001
+    ) {
+      lastAppliedCssSplitRatio = state.layout.splitRatio;
       workspaceShellEl.style.setProperty("--split-ratio", state.layout.splitRatio.toFixed(4));
     }
     splitDividerEl.style.display = isSplit ? "flex" : "none";
+    splitDividerEl.setAttribute("aria-valuenow", String(Math.round(state.layout.splitRatio * 100)));
     visionPaneEl.style.display = isSplit || isVideoFull ? "flex" : "none";
     btnVideoFullscreen.textContent = isVideoFull ? "⤢ 恢复分屏" : "⛶ 全屏视频";
+    btnVideoFullscreen.setAttribute("aria-pressed", String(isVideoFull));
     btnSplitReset.style.display = isSplit ? "inline-flex" : "none";
 
     if (
@@ -546,6 +712,7 @@ function bootstrapAmapPage(): void {
     ) {
       lastRenderedViewMode = state.layout.viewMode;
       lastRenderedSplitRatio = state.layout.splitRatio;
+      videoViewport.invalidateSize();
       if (state.layout.viewMode !== "live_video_fullscreen") {
         mapAdapter.resize();
         applyFollowCameraIfNeeded();
@@ -555,10 +722,86 @@ function bootstrapAmapPage(): void {
     // 12. 紧凑地图控制区（UI-23, UI-35, UI-36, UI-38）
     btnMapOverview.classList.toggle("active", state.mapCamera.viewportMode === "overview");
     btnMapRecenter.classList.toggle("active", state.mapCamera.viewportMode === "following");
+    btnMapOverview.setAttribute("aria-pressed", String(state.mapCamera.viewportMode === "overview"));
+    btnMapRecenter.setAttribute("aria-pressed", String(state.mapCamera.viewportMode === "following"));
     btnMapPerspective.textContent =
       state.mapCamera.perspective === "3d" ? "视角：3D（切 2D）" : "视角：2D（切 3D）";
     mapMoreMenu.style.display = mapMoreMenuOpen ? "flex" : "none";
     btnMapMore.setAttribute("aria-expanded", String(mapMoreMenuOpen));
+
+    // 13. 实景视频流、固定 HUD、OCR 模式与状态指示（UI-15~18, UI-25~28, UI-40）
+    const hud = deriveVideoHudModel(state);
+    const indicators = deriveSystemStatusIndicators(state);
+    videoHudManeuver.style.display = hud.visible ? "block" : "none";
+    videoHudDestination.style.display = hud.visible ? "block" : "none";
+    statusIndicatorsBar.style.display = indicators.visible ? "flex" : "none";
+
+    if (hud.visible) {
+      videoHudManeuverPrimary.textContent = hud.maneuverPrimary;
+      videoHudManeuverSecondary.textContent = hud.maneuverSecondary;
+      videoHudStaleBadge.style.display = hud.stale ? "inline-flex" : "none";
+      videoHudDestName.textContent = hud.destinationName;
+      videoHudDestMeta.textContent = hud.stale
+        ? `${hud.remainingText} · ${hud.etaText} · 已冻结`
+        : `${hud.remainingText} · ${hud.etaText}`;
+    }
+
+    if (indicators.visible) {
+      statusPillGps.textContent = indicators.gps.label;
+      statusPillGps.className = `status-pill ${indicators.gps.tone}`;
+      statusPillCamera.textContent = indicators.camera.label;
+      statusPillCamera.className = `status-pill ${indicators.camera.tone}`;
+      statusPillOcr.textContent = indicators.ocr.label;
+      statusPillOcr.className = `status-pill ${indicators.ocr.tone}`;
+    }
+
+    btnOcrAuto.classList.toggle("active", state.ocr.control === "auto");
+    btnOcrOn.classList.toggle("active", state.ocr.control === "on");
+    btnOcrOff.classList.toggle("active", state.ocr.control === "off");
+    btnOcrAuto.setAttribute("aria-pressed", String(state.ocr.control === "auto"));
+    btnOcrOn.setAttribute("aria-pressed", String(state.ocr.control === "on"));
+    btnOcrOff.setAttribute("aria-pressed", String(state.ocr.control === "off"));
+
+    const showVideoPane = isSplit || isVideoFull;
+    const cameraOnline = showVideoPane && state.camera.state === "streaming";
+    if (cameraOnline && state.appMode === "live" && isNavigationActive(state)) {
+      if (!videoViewport.isAttached()) {
+        videoViewport.attach(cameraPort.buildStreamUrl(Date.now()));
+      }
+    } else {
+      videoViewport.detach();
+    }
+    visionVideoImg.style.display = cameraOnline ? "block" : "none";
+    visionPlaceholderEl.style.display = showVideoPane && !cameraOnline ? "flex" : "none";
+    if (showVideoPane && !cameraOnline) {
+      visionPlaceholderBadge.textContent =
+        state.camera.state === "unavailable"
+          ? `📷 ${state.camera.error || "实景摄像头暂不可用"}`
+          : "📷 正在连接实景摄像头...";
+    }
+
+    if (
+      state.appMode === "live" &&
+      state.activeSession &&
+      state.ocr.firstLockNotifiedRevision === state.activeSession.targetRevision
+    ) {
+      const lockKey = `${state.activeSession.sessionId}:${state.activeSession.targetRevision}`;
+      if (lockKey !== lastNotifiedLockKey) {
+        lastNotifiedLockKey = lockKey;
+        visionFirstLockNotice.textContent = `已识别目标：${state.ocr.lockedTargetName || state.activeSession.destination.name}`;
+        visionFirstLockNotice.style.display = "block";
+        if (firstLockTimer !== null) clearTimeout(firstLockTimer);
+        firstLockTimer = setTimeout(() => {
+          firstLockTimer = null;
+          visionFirstLockNotice.style.display = "none";
+        }, 3000);
+      }
+    } else if (!state.activeSession || state.ocr.firstLockNotifiedRevision === null) {
+      lastNotifiedLockKey = null;
+      clearFirstLockNotice();
+    }
+
+    renderVisionBbox(state);
   }
 
   let spokenInstructionKey: string | null = null;
@@ -681,7 +924,7 @@ function bootstrapAmapPage(): void {
     const destStr = destLngLat
       ? `${destName} [${destLngLat[0].toFixed(5)}, ${destLngLat[1].toFixed(5)}]`
       : "未选择";
-    pointsStatusEl.innerHTML = `起点: ${originStr}<br/>终点: ${destStr}`;
+    pointsStatusEl.innerHTML = `起点: ${escapeHtml(originStr)}<br/>终点: ${escapeHtml(destStr)}`;
   }
 
   function setOrigin(lngLat: [number, number], title = "起点"): void {
@@ -786,6 +1029,8 @@ function bootstrapAmapPage(): void {
     lastVehicleHeadingDeg = null;
     lastVehicleSpeedMps = null;
     lastDistanceToNextManeuverM = null;
+    lastPushedNavContextKey = "";
+    lastPushedNavContextAt = 0;
     updatePointsDisplay();
   }
 
@@ -860,7 +1105,7 @@ function bootstrapAmapPage(): void {
             statusEl.textContent = `✅ 路线预览就绪（共 ${candidates.length} 条方案），点击“开始导航”出发`;
             renderSelectedPreviewCandidate(0);
 
-            // UI-24 / UI-43: 仅实车路线预览触发相机预热（Phase 1B 为 no-op stub），Demo 绝不调用
+            // UI-24 / UI-43: 仅实车路线预览触发相机预热，Demo 绝不调用
             if (store.getState().appMode === "live") {
               void cameraPort.prewarm();
             }
@@ -880,7 +1125,7 @@ function bootstrapAmapPage(): void {
               error: result?.info || "当前位置无可达驾车路线",
             });
           }
-          statusEl.innerHTML = `<span style="color:#ef4444;">算路失败: ${result?.info || "当前位置无可达驾车路线"}</span>`;
+          setErrorTextChild(statusEl, `算路失败: ${result?.info || "当前位置无可达驾车路线"}`);
           resolve(null);
         }
       });
@@ -950,7 +1195,7 @@ function bootstrapAmapPage(): void {
     }
 
     if (snap.gpsHealth !== "unavailable" && snap.match && liveActive) {
-      if (snap.arrived) {
+      if (snap.arrived && snap.gpsHealth === "normal") {
         store.dispatch({ type: "NAVIGATION_ARRIVED" });
       } else {
         store.dispatch({
@@ -966,6 +1211,43 @@ function bootstrapAmapPage(): void {
         });
       }
       syncSessionProgress();
+
+      const sessionNow = store.getState().activeSession;
+      if (sessionNow) {
+        const dist = snap.arrived ? 0 : snap.match.remainingDistanceM;
+        const bucketStep = dist > 500 ? 50 : 10;
+        const remBucket = snap.arrived ? 0 : Math.round(dist / bucketStep) * bucketStep;
+        const ctxKey = `${sessionNow.sessionId}:${sessionNow.targetRevision}:${snap.gpsHealth}:${remBucket}`;
+        const prevParts = lastPushedNavContextKey.split(":");
+        const urgentChange =
+          prevParts[0] !== sessionNow.sessionId ||
+          prevParts[1] !== String(sessionNow.targetRevision) ||
+          prevParts[2] !== snap.gpsHealth ||
+          snap.arrived;
+        const nowMs = Date.now();
+        if (ctxKey !== lastPushedNavContextKey && (urgentChange || nowMs - lastPushedNavContextAt >= 1000)) {
+          lastPushedNavContextKey = ctxKey;
+          lastPushedNavContextAt = nowMs;
+          void cameraPort.updateNavContext(sessionNow.sessionId, dist, snap.gpsHealth).then((ok) => {
+            if (!ok && lastPushedNavContextKey === ctxKey) {
+              lastPushedNavContextKey = "";
+            }
+          });
+        }
+      }
+    } else if (snap.gpsHealth === "unavailable" && liveActive && currentState.activeSession) {
+      const ctxKey = `${currentState.activeSession.sessionId}:${currentState.activeSession.targetRevision}:unavailable:null`;
+      if (ctxKey !== lastPushedNavContextKey) {
+        lastPushedNavContextKey = ctxKey;
+        lastPushedNavContextAt = Date.now();
+        void cameraPort
+          .updateNavContext(currentState.activeSession.sessionId, null, "unavailable")
+          .then((ok) => {
+            if (!ok && lastPushedNavContextKey === ctxKey) {
+              lastPushedNavContextKey = "";
+            }
+          });
+      }
     }
 
     updatePointsDisplay();
@@ -982,7 +1264,11 @@ function bootstrapAmapPage(): void {
   }
 
   function switchAppMode(mode: AmapAppMode): void {
-    if (!canSwitchAppMode(store.getState())) return;
+    const prevState = store.getState();
+    if (!canSwitchAppMode(prevState)) return;
+    if (prevState.appMode === "live" && mode !== "live" && prevState.camera.state !== "off") {
+      void cameraPort.release();
+    }
     clearMapSessionState();
     store.dispatch({ type: "SET_APP_MODE", mode });
     applyModeUI(mode);
@@ -1007,7 +1293,7 @@ function bootstrapAmapPage(): void {
     if (!cleanInput) return;
 
     if (!mapAdapter.hasPlaceSearch()) {
-      statusEl.innerHTML = `<span style="color:#ef4444;">搜索插件尚未就绪，请稍候</span>`;
+      setErrorTextChild(statusEl, "搜索插件尚未就绪，请稍候");
       return;
     }
 
@@ -1040,12 +1326,15 @@ function bootstrapAmapPage(): void {
     mapAdapter.clearPoiMarkers();
     poiResultsContainer.style.display = "flex";
     const searchWord = intentResult.searchKeywords[0] || cleanInput;
-    poiResultsContainer.innerHTML = `<div class="status-text">🔍 正在搜寻周边 5km 内的“${searchWord}”...</div>`;
+    setStatusTextChild(poiResultsContainer, `🔍 正在搜寻周边 5km 内的“${searchWord}”...`);
 
     mapAdapter.searchNearBy(searchWord, centerCoords, 5000, (status: string, result: any) => {
       if (!isCurrent()) return;
-      if (status === "complete" && result.poiList?.pois?.length > 0) {
-        const pois = result.poiList.pois;
+      const pois =
+        status === "complete" && Array.isArray(result?.poiList?.pois)
+          ? result.poiList.pois.filter(hasValidPoiLocation)
+          : [];
+      if (pois.length > 0) {
         store.dispatch({
           type: "SEARCH_RESOLVED",
           requestToken: reqToken,
@@ -1061,17 +1350,7 @@ function bootstrapAmapPage(): void {
         pois.forEach((poi: any, index: number) => {
           const poiLng = poi.location.getLng();
           const poiLat = poi.location.getLat();
-          const distanceStr = poi.distance ? `${Math.round(poi.distance)} 米` : "附近";
-
-          const card = document.createElement("div");
-          card.className = "poi-card";
-          card.innerHTML = `
-            <div class="poi-card-header">
-              <span class="poi-card-title">${index + 1}. ${poi.name}</span>
-              <span class="poi-card-distance">${distanceStr}</span>
-            </div>
-            <div class="poi-card-address">${poi.address || poi.type || "暂无具体门牌地址"}</div>
-          `;
+          const card = createPoiCardButton(index, poi);
 
           card.addEventListener("click", () => {
             if (!isCurrent()) return;
@@ -1107,7 +1386,7 @@ function bootstrapAmapPage(): void {
           requestToken: reqToken,
           error: `未在周边 5km 找到“${searchWord}”`,
         });
-        poiResultsContainer.innerHTML = `<div class="status-text">未在周边 5km 找到与“${searchWord}”匹配的地点。</div>`;
+        setStatusTextChild(poiResultsContainer, `未在周边 5km 找到与“${searchWord}”匹配的地点。`);
       }
     });
   }
@@ -1127,25 +1406,21 @@ function bootstrapAmapPage(): void {
     const currentOrigin =
       originLngLat ?? mapAdapter.getCenterTuple() ?? ([113.5786, 22.3734] as [number, number]);
     stagedPoiResultsEl.style.display = "flex";
-    stagedPoiResultsEl.innerHTML = `<div class="status-text">🔍 正在检索新目的地“${cleanInput}”...</div>`;
+    setStatusTextChild(stagedPoiResultsEl, `🔍 正在检索新目的地“${cleanInput}”...`);
     stagedRoutePreviewEl.style.display = "none";
 
     mapAdapter.searchNearBy(cleanInput, currentOrigin, 5000, (status: string, result: any) => {
       if (!isCurrent()) return;
-      if (status === "complete" && result.poiList?.pois?.length > 0) {
+      const pois =
+        status === "complete" && Array.isArray(result?.poiList?.pois)
+          ? result.poiList.pois.filter(hasValidPoiLocation).slice(0, 5)
+          : [];
+      if (pois.length > 0) {
         stagedPoiResultsEl.innerHTML = "";
-        result.poiList.pois.slice(0, 5).forEach((poi: any, index: number) => {
+        pois.forEach((poi: any, index: number) => {
           const poiLng = poi.location.getLng();
           const poiLat = poi.location.getLat();
-          const card = document.createElement("div");
-          card.className = "poi-card";
-          card.innerHTML = `
-            <div class="poi-card-header">
-              <span class="poi-card-title">${index + 1}. ${poi.name}</span>
-              <span class="poi-card-distance">${poi.distance ? `${Math.round(poi.distance)} 米` : "附近"}</span>
-            </div>
-            <div class="poi-card-address">${poi.address || poi.type || ""}</div>
-          `;
+          const card = createPoiCardButton(index, poi);
           card.addEventListener("click", () => {
             if (!isCurrent()) return;
             const token = ++stagedSeq;
@@ -1211,7 +1486,7 @@ function bootstrapAmapPage(): void {
           stagedPoiResultsEl.appendChild(card);
         });
       } else {
-        stagedPoiResultsEl.innerHTML = `<div class="status-text">未找到匹配的新目的地。</div>`;
+        setStatusTextChild(stagedPoiResultsEl, "未找到匹配的新目的地。");
       }
     });
   }
@@ -1346,7 +1621,10 @@ function bootstrapAmapPage(): void {
       liveController.setActiveRoute(chosen.indexed);
       cameraController.reset();
       lastDistanceToNextManeuverM = null;
+      lastPushedNavContextKey = "";
+      lastPushedNavContextAt = 0;
       applyFollowCameraIfNeeded();
+      cameraPort.startEventStream();
       void cameraPort.activate(sessionId, 1, state.routePreview.destination);
     } else {
       // Demo: 确定性步进器，绝不触发相机/OCR
@@ -1410,6 +1688,10 @@ function bootstrapAmapPage(): void {
       if (store.getState().appMode === "live") {
         liveController.setActiveRoute(chosen.indexed);
         lastDistanceToNextManeuverM = null;
+        clearFirstLockNotice();
+        lastNotifiedLockKey = null;
+        lastPushedNavContextKey = "";
+        lastPushedNavContextAt = 0;
         void cameraPort.updateTarget(
           nextSession.sessionId,
           nextSession.targetRevision,
@@ -1458,24 +1740,66 @@ function bootstrapAmapPage(): void {
   window.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape" && store.getState().layout.endConfirmOpen) {
       store.dispatch({ type: "CANCEL_END_CONFIRM" });
+      return;
+    }
+    if (e.key === "Escape" && keyModal.style.display === "flex") {
+      keyModal.style.display = "none";
     }
   });
   btnConfirmEnd.addEventListener("click", () => {
     const active = store.getState().activeSession;
     const mode = store.getState().appMode;
+    clearFirstLockNotice();
+    lastNotifiedLockKey = null;
+    lastPushedNavContextKey = "";
+    lastPushedNavContextAt = 0;
+    videoViewport.detach();
     clearMapSessionState();
     store.dispatch({ type: "CONFIRM_END_NAVIGATION" });
     if (active) {
       void sessionRepo.endSession(active.sessionId);
     }
     if (mode === "live") {
-      void cameraPort.release();
+      void cameraPort.release(active?.sessionId);
     }
   });
 
+  // OCR 模式切换（UI-25, UI-26）与视频流容错（UI-15）
+  function bindOcrButton(btn: HTMLButtonElement, mode: OcrControlMode): void {
+    btn.addEventListener("click", () => {
+      const state = store.getState();
+      if (state.appMode !== "live" || !isNavigationActive(state)) return;
+      lastPushedNavContextKey = "";
+      lastPushedNavContextAt = 0;
+      store.dispatch({ type: "SET_OCR_CONTROL", control: mode });
+      void cameraPort.setOcrMode(mode, {
+        sessionId: state.activeSession?.sessionId,
+        remainingDistanceM: state.activeSession?.remainingDistanceM ?? null,
+        gpsHealth: state.gpsHealth.level,
+      });
+    });
+  }
+  bindOcrButton(btnOcrAuto, "auto");
+  bindOcrButton(btnOcrOn, "on");
+  bindOcrButton(btnOcrOff, "off");
+
+  visionVideoImg.onerror = () => {
+    videoViewport.detach();
+    const state = store.getState();
+    if (state.appMode !== "live" || !isNavigationActive(state)) return;
+    store.dispatch({
+      type: "CAMERA_STATE_CHANGED",
+      state: "unavailable",
+      error: "实景视频流连接中断，正在等待重连",
+    });
+  };
+  visionVideoImg.onload = () => {
+    renderVisionBbox(store.getState());
+  };
+
   // ==================== Phase 2：分屏拖拽、视频全屏与紧凑地图控制 ====================
 
-  function updateSplitRatioFromClientX(clientX: number): void {
+  function updateSplitRatioFromClientX(clientX: number, persist = true): void {
     const rect =
       typeof workspaceShellEl.getBoundingClientRect === "function"
         ? workspaceShellEl.getBoundingClientRect()
@@ -1483,7 +1807,9 @@ function bootstrapAmapPage(): void {
     const width = rect.width > 0 ? rect.width : 1200;
     const rawRatio = (clientX - rect.left) / width;
     const clamped = clampSplitRatio(rawRatio, width);
-    saveSplitRatioPreference(window.localStorage, clamped);
+    if (persist) {
+      saveSplitRatioPreference(window.localStorage, clamped);
+    }
     store.dispatch({ type: "SET_SPLIT_RATIO", splitRatio: clamped });
   }
 
@@ -1497,10 +1823,24 @@ function bootstrapAmapPage(): void {
   }
 
   let draggingSplitPointerId: number | null = null;
+  let pendingSplitClientX: number | null = null;
+  let splitDragRafId: number | null = null;
+
   function stopSplitDrag(): void {
     if (draggingSplitPointerId === null) return;
     draggingSplitPointerId = null;
+    if (splitDragRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(splitDragRafId);
+      splitDragRafId = null;
+    }
+    if (pendingSplitClientX !== null) {
+      const finalX = pendingSplitClientX;
+      pendingSplitClientX = null;
+      updateSplitRatioFromClientX(finalX, false);
+    }
+    saveSplitRatioPreference(window.localStorage, store.getState().layout.splitRatio);
     splitDividerEl.classList.remove("dragging");
+    videoViewport.invalidateSize();
     mapAdapter.resize();
   }
   splitDividerEl.addEventListener("pointerdown", (e: PointerEvent) => {
@@ -1519,7 +1859,20 @@ function bootstrapAmapPage(): void {
   window.addEventListener("pointermove", (e: PointerEvent) => {
     if (draggingSplitPointerId === null || e.pointerId !== draggingSplitPointerId) return;
     if (store.getState().layout.viewMode !== "live_split") { stopSplitDrag(); return; }
-    updateSplitRatioFromClientX(e.clientX);
+    if (typeof requestAnimationFrame === "function") {
+      pendingSplitClientX = e.clientX;
+      if (splitDragRafId === null) {
+        splitDragRafId = requestAnimationFrame(() => {
+          splitDragRafId = null;
+          if (pendingSplitClientX === null) return;
+          const x = pendingSplitClientX;
+          pendingSplitClientX = null;
+          updateSplitRatioFromClientX(x, false);
+        });
+      }
+    } else {
+      updateSplitRatioFromClientX(e.clientX, false);
+    }
   });
   window.addEventListener("pointerup", (e: PointerEvent) => {
     if (e.pointerId === draggingSplitPointerId) stopSplitDrag();
@@ -1552,11 +1905,21 @@ function bootstrapAmapPage(): void {
 
   window.addEventListener("resize", () => {
     const state = store.getState();
+    videoViewport.invalidateSize();
     if (state.layout.viewMode !== "single_map") clampLayoutSplitRatio();
     if (state.layout.viewMode !== "live_video_fullscreen") {
       mapAdapter.resize();
       applyFollowCameraIfNeeded();
     }
+    renderVisionBbox(store.getState());
+  });
+
+  window.addEventListener("pagehide", () => {
+    liveStreamClient.stop();
+    stopDemoTicker();
+    clearFirstLockNotice();
+    cameraPort.stopEventStream();
+    videoViewport.dispose();
   });
 
   // 紧凑地图控制区（UI-23, UI-35, UI-36, UI-38）
@@ -1642,7 +2005,7 @@ function bootstrapAmapPage(): void {
       isRecording = false;
       btnVoiceSearch.classList.remove("recording");
       btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
-      statusEl.innerHTML = `<span style="color:#ef4444;">语音识别取消或失败 (${event.error})</span>`;
+      setErrorTextChild(statusEl, `语音识别取消或失败 (${String(event?.error ?? "unknown")})`);
     };
 
     speechRecognitionInstance.onend = () => {
@@ -1731,15 +2094,22 @@ function bootstrapAmapPage(): void {
             const gcjLat = result.position.lat;
             const gcjLon = result.position.lng;
             const wgs = fromAmapLngLatTuple([gcjLon, gcjLat]);
-            locationInfoEl.innerHTML =
-              `<strong>定位成功:</strong><br/>GCJ-02: ${gcjLon.toFixed(5)}, ${gcjLat.toFixed(5)}<br/>` +
-              `WGS-84: ${wgs.lon.toFixed(5)}, ${wgs.lat.toFixed(5)}`;
+            locationInfoEl.innerHTML = "";
+            const line1 = document.createElement("strong");
+            line1.textContent = "定位成功:";
+            const line2 = document.createElement("div");
+            line2.textContent = `GCJ-02: ${gcjLon.toFixed(5)}, ${gcjLat.toFixed(5)}`;
+            const line3 = document.createElement("div");
+            line3.textContent = `WGS-84: ${wgs.lon.toFixed(5)}, ${wgs.lat.toFixed(5)}`;
+            locationInfoEl.appendChild(line1);
+            locationInfoEl.appendChild(line2);
+            locationInfoEl.appendChild(line3);
             setOrigin([gcjLon, gcjLat], "当前自身位置");
             if (destLngLat) {
               void planDrivingCandidates([gcjLon, gcjLat], destLngLat);
             }
           } else {
-            locationInfoEl.innerHTML = `<span style="color:#ef4444;">定位失败: ${result.message || "用户拒绝或网络超时"}</span>`;
+            setErrorTextChild(locationInfoEl, `定位失败: ${result?.message || "用户拒绝或网络超时"}`);
           }
         });
       });
@@ -1769,7 +2139,7 @@ function bootstrapAmapPage(): void {
       initSpeechRecognition();
       switchAppMode(initialMode);
     } catch (err: any) {
-      statusEl.innerHTML = `<span style="color:#ef4444;">初始化失败: ${err.message}</span>`;
+      setErrorTextChild(statusEl, `初始化失败: ${String(err?.message ?? err)}`);
     }
   }
 

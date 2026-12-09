@@ -1,5 +1,6 @@
 import { gcj02ToWgs84, wgs84ToGcj02 } from "../coord-transform";
 import type { Gcj02Position, Wgs84Position } from "../state/navigation-types";
+import { escapeHtml } from "../state/ui-helpers";
 
 /**
  * Single WGS-84 <-> GCJ-02 boundary conversion helpers (ADR-002).
@@ -313,7 +314,7 @@ export class AmapMapAdapter {
       position: lngLat,
       title,
       label: {
-        content: labelContent,
+        content: escapeHtml(labelContent),
         offset: new this.AMap.Pixel(0, -20),
       },
     });
