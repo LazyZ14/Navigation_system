@@ -1162,7 +1162,7 @@ function bootstrapAmapPage(): void {
     applyModeUI(record.mode);
     renderRestoredRoute();
     if (record.mode === "live") {
-      liveController.setActiveRoute(activeIndexedRoute);
+      liveController.setActiveRoute(activeIndexedRoute, arrived);
       clampLayoutSplitRatio();
       liveStreamClient.start();
       cameraPort.startEventStream();

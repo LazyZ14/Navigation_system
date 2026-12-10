@@ -159,7 +159,7 @@ export class AmapLiveController {
     this.emitSnapshot();
   }
 
-  setActiveRoute(route: IndexedAmapRoute | null): void {
+  setActiveRoute(route: IndexedAmapRoute | null, arrived = false): void {
     this.epoch += 1;
     this.activeRoute = route;
     this.previousMatch = null;
@@ -167,7 +167,7 @@ export class AmapLiveController {
     this.offRouteCount = 0;
     this.recalculating = false;
     this.recalcFailed = false;
-    this.arrived = false;
+    this.arrived = route !== null && arrived;
   }
 
   clearRoute(): void {

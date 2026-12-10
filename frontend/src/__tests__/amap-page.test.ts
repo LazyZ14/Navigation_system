@@ -1115,3 +1115,25 @@ describe('Phase 4 review regression fixes', () => {
     expect((globalThis.fetch as any).mock?.calls?.length ?? fetchCountAfterUnload).toBe(fetchCountAfterUnload);
   });
 });
+
+it('preserves arrived live navigation across reload without restarting off-route checks', async () => {
+  await startLive();
+  savedSession.lifecycle_state = 'arrived_nearby';
+  savedSession.revision++;
+  windowListeners.beforeunload?.forEach(fn => fn({}));
+  vi.resetModules();
+  await boot();
+  const searchesBefore = sdk.searches.length;
+  const socket = sdk.sockets.filter(s => String(s.url).includes('/ws/gps/live')).at(-1);
+  const {gcj02ToWgs84} = await import('../coord-transform');
+  for (let sequence = 1; sequence <= 3; sequence++) {
+    socket.onmessage({data: JSON.stringify({
+      device_id: 'synthetic', stream_id: 'restored-arrival', sequence,
+      ...gcj02ToWgs84(22.38, 113.58), accuracy_m: 5, speed_mps: 10, heading_deg: 90,
+      timestamp: new Date().toISOString(), received_at: new Date().toISOString(),
+    })});
+  }
+  await flush();
+  expect(el('#active-arrival-notice').style.display).toBe('block');
+  expect(sdk.searches).toHaveLength(searchesBefore);
+});
