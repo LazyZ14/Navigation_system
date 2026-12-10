@@ -365,6 +365,36 @@ export function navigationReducer(state: AppState, action: Action): AppState {
       };
     }
 
+    case "RESTORE_NAVIGATION": {
+      const clean = createInitialAppState({
+        appMode: action.mode,
+        voiceGuidanceEnabled: state.voiceGuidance.enabled,
+        splitRatio: state.layout.splitRatio,
+      });
+      const preserveGps = Boolean(action.preserveGps && action.mode === "live");
+      return {
+        ...clean,
+        lifecycle: action.arrived ? "arrived_nearby" : "navigating",
+        activeSession: action.session,
+        demoPlayback: action.mode === "demo" ? action.demoPlayback : createEmptyDemoPlayback(),
+        layout: {
+          ...clean.layout,
+          viewMode: action.mode === "live" ? "live_split" : "single_map",
+          drawer: "collapsed",
+        },
+        gpsHealth: preserveGps
+          ? { ...state.gpsHealth }
+          : {
+              ...clean.gpsHealth,
+              backendConnected: state.gpsHealth.backendConnected,
+            },
+        ocr: {
+          ...clean.ocr,
+          control: action.mode === "live" ? action.ocrControl : "auto",
+        },
+      };
+    }
+
     case "START_NAVIGATION": {
       if (isNavigationActive(state)) {
         return state;
@@ -634,7 +664,10 @@ export function navigationReducer(state: AppState, action: Action): AppState {
           ...state.activeSession,
           destination: state.stagedChange.draftDestination,
           routeId: nextRoute.routeId,
-          targetRevision: state.activeSession.targetRevision + 1,
+          targetRevision:
+            typeof action.targetRevision === "number" && action.targetRevision >= 1
+              ? action.targetRevision
+              : state.activeSession.targetRevision + 1,
           remainingDistanceM: nextRoute.distanceM,
           etaSeconds: nextRoute.durationS,
           maneuver: null,
@@ -692,12 +725,27 @@ export function navigationReducer(state: AppState, action: Action): AppState {
         activeSession: {
           ...state.activeSession,
           arrivedNoticeVisible: false,
+          remainingDistanceM:
+            action.remainingDistanceM !== undefined
+              ? action.remainingDistanceM
+              : state.activeSession.remainingDistanceM,
+          etaSeconds:
+            action.etaSeconds !== undefined
+              ? action.etaSeconds
+              : state.activeSession.etaSeconds,
+          maneuver:
+            action.maneuver !== undefined
+              ? action.maneuver
+              : state.activeSession.maneuver,
         },
         demoPlayback: {
           status: "playing",
           stepIndex: 0,
           distanceAlongM: 0,
-          currentPositionWgs84: state.routePreview.originWgs84,
+          currentPositionWgs84:
+            action.originWgs84 !== undefined
+              ? action.originWgs84
+              : state.routePreview.originWgs84,
           headingDeg: null,
         },
       };

@@ -196,21 +196,27 @@ export class VisionGatewayClient implements CameraPort {
     });
   }
 
-  async activate(sessionId: string, targetRevision: number, target: PoiDestination): Promise<void> {
+  async activate(
+    sessionId: string,
+    targetRevision: number,
+    target: PoiDestination,
+    ocrControl: OcrControlMode = "auto",
+  ): Promise<boolean> {
     const reqEpoch = ++this.lifecycleEpoch;
     this.activeSessionId = sessionId;
     this.emitCameraState("connecting", null);
-    await this.requestJson(
+    const res = await this.requestJson(
       "/api/vision/activate",
       "POST",
       {
         session_id: sessionId,
         target_revision: targetRevision,
         target: toTargetPoiPayload(target),
-        ocr_control: "auto",
+        ocr_control: ocrControl,
       },
       { affectsCameraHealth: true, reqEpoch },
     );
+    return res !== null;
   }
 
   async updateTarget(sessionId: string, targetRevision: number, target: PoiDestination): Promise<void> {

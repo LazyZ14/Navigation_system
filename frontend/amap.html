@@ -12,6 +12,7 @@
         <section id="map-pane" class="map-pane">
           <!-- 高德地图挂载容器 -->
           <div id="amap-container"></div>
+          <div id="map-skeleton" class="map-skeleton" role="status">正在加载地图与恢复导航…</div>
 
           <!-- 固定顶部转向提示条（UI-48：独立于抽屉展开/收起，实车与 Demo 共用） -->
           <div id="top-turn-bar" class="top-turn-bar" role="status" aria-live="polite" style="display: none;">
@@ -413,6 +414,18 @@
             </div>
           </div>
         </section>
+
+        <!-- 独立恢复与容错状态横幅（挂载在工作区壳层，视频全屏态下同样可见且不遮挡弹窗） -->
+        <div id="session-recovery" class="recovery-banner">
+          <span id="session-status" role="status" aria-live="polite">正在恢复导航会话…</span>
+          <button id="btn-session-retry" type="button">重试恢复</button>
+        </div>
+        <div id="map-fault" class="recovery-banner map-fault" style="display:none">
+          <span id="map-fault-text" role="alert"></span><button id="btn-map-retry" type="button">重试地图</button>
+        </div>
+        <div id="reroute-status" class="recovery-banner reroute-status" style="display:none">
+          <span id="reroute-status-text" role="alert"></span><button id="btn-reroute-retry" type="button">重试算路</button>
+        </div>
       </div>
 
       <!-- 结束导航二次确认弹窗（UI-31：取消或 Escape 无副作用返回） -->

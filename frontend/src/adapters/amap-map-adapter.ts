@@ -1,3 +1,5 @@
+import type { IndexedAmapRoute } from "../amap-route-matcher";
+import type { StoredRoute } from "./navigation-session-repository";
 import { gcj02ToWgs84, wgs84ToGcj02 } from "../coord-transform";
 import type { Gcj02Position, Wgs84Position } from "../state/navigation-types";
 import { escapeHtml } from "../state/ui-helpers";
@@ -49,39 +51,71 @@ export class AmapMapAdapter {
   private carMarker: any = null;
   private poiMarkers: any[] = [];
   private activeRoutePolyline: any = null;
+  private interactionAbortController: AbortController | null = null;
+  private domListenerCleanups: (() => void)[] = [];
 
   mount(AMap: any, containerId: string): void {
-    this.AMap = AMap;
-    this.map = new AMap.Map(containerId, {
-      center: [113.5786, 22.3734],
-      zoom: 13,
-      viewMode: "3D",
-      pitch: 35,
-    });
+    if (this.map) {
+      this.dispose();
+    }
+    try {
+      this.AMap = AMap;
+      this.map = new AMap.Map(containerId, {
+        center: [113.5786, 22.3734],
+        zoom: 13,
+        viewMode: "3D",
+        pitch: 35,
+      });
 
-    this.map.addControl(new AMap.Scale());
-    this.map.addControl(new AMap.ToolBar({ position: "RT" }));
+      this.map.addControl(new AMap.Scale());
+      this.map.addControl(new AMap.ToolBar({ position: "RT" }));
 
-    this.geolocation = new AMap.Geolocation({
-      enableHighAccuracy: true,
-      timeout: 10000,
-      zoomToAccuracy: true,
-      buttonPosition: "RB",
-      showMarker: true,
-      showCircle: true,
-    });
-    this.map.addControl(this.geolocation);
+      this.geolocation = new AMap.Geolocation({
+        enableHighAccuracy: true,
+        timeout: 10000,
+        zoomToAccuracy: true,
+        buttonPosition: "RB",
+        showMarker: true,
+        showCircle: true,
+      });
+      this.map.addControl(this.geolocation);
 
-    this.driving = new AMap.Driving({
-      showTraffic: true,
-      policy: AMap.DrivingPolicy.LEAST_TIME,
-    });
+      this.driving = new AMap.Driving({
+        showTraffic: true,
+        policy: AMap.DrivingPolicy.LEAST_TIME,
+      });
 
-    this.placeSearch = new AMap.PlaceSearch({
-      pageSize: 8,
-      pageIndex: 1,
-      city: "全国",
-    });
+      this.placeSearch = new AMap.PlaceSearch({
+        pageSize: 8,
+        pageIndex: 1,
+        city: "全国",
+      });
+    } catch (err) {
+      this.dispose();
+      throw err;
+    }
+  }
+
+  dispose(): void {
+    try {
+      this.interactionAbortController?.abort();
+      this.interactionAbortController = null;
+      for (const cleanup of this.domListenerCleanups.splice(0)) {
+        cleanup();
+      }
+      this.map?.destroy?.();
+    } finally {
+      this.map = null;
+      this.AMap = null;
+      this.driving = null;
+      this.placeSearch = null;
+      this.geolocation = null;
+      this.originMarker = null;
+      this.destMarker = null;
+      this.carMarker = null;
+      this.poiMarkers = [];
+      this.activeRoutePolyline = null;
+    }
   }
 
   isMounted(): boolean {
@@ -105,22 +139,60 @@ export class AmapMapAdapter {
 
   onUserMapInteraction(handler: () => void): void {
     if (!this.map) return;
-    this.map.on("dragstart", handler);
+    this.interactionAbortController?.abort();
+    for (const cleanup of this.domListenerCleanups.splice(0)) {
+      cleanup();
+    }
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    this.interactionAbortController = controller;
+    const activeHandler = () => {
+      if (controller?.signal.aborted) return;
+      handler();
+    };
+    this.map.on("dragstart", activeHandler);
     // SDK zoomstart also fires for programmatic animations, including deferred events.
     const container = this.map.getContainer?.() as HTMLElement | undefined;
     if (!container) return;
-    container.addEventListener("wheel", handler, { passive: true });
-    container.addEventListener("dblclick", handler);
-    container.addEventListener("click", (event: MouseEvent) => {
-      // shortcut: SDK toolbar DOM classes are private; recheck when upgrading AMap.
-      if ((event.target as Element | null)?.closest?.(".amap-toolbar, .amap-touch-toolbar")) handler();
-    }, true);
-    container.addEventListener("touchmove", (event: TouchEvent) => {
-      if (event.touches.length > 1) handler();
-    }, { passive: true });
-    container.addEventListener("keydown", (event: KeyboardEvent) => {
+
+    const addContainerListener = <K extends keyof HTMLElementEventMap>(
+      type: K,
+      fn: (event: any) => void,
+      options?: AddEventListenerOptions | boolean,
+    ) => {
+      const opts =
+        typeof options === "boolean"
+          ? controller
+            ? { capture: options, signal: controller.signal }
+            : options
+          : controller
+            ? { ...(options ?? {}), signal: controller.signal }
+            : options;
+      container.addEventListener(type, fn, opts);
+      this.domListenerCleanups.push(() => container.removeEventListener?.(type, fn, opts));
+    };
+
+    addContainerListener("wheel", activeHandler, { passive: true });
+    addContainerListener("dblclick", activeHandler);
+    addContainerListener(
+      "click",
+      (event: MouseEvent) => {
+        // shortcut: SDK toolbar DOM classes are private; recheck when upgrading AMap.
+        if ((event.target as Element | null)?.closest?.(".amap-toolbar, .amap-touch-toolbar")) {
+          activeHandler();
+        }
+      },
+      true,
+    );
+    addContainerListener(
+      "touchmove",
+      (event: TouchEvent) => {
+        if (event.touches.length > 1) activeHandler();
+      },
+      { passive: true },
+    );
+    addContainerListener("keydown", (event: KeyboardEvent) => {
       if (["+", "=", "-", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
-        handler();
+        activeHandler();
       }
     });
   }
@@ -394,4 +466,23 @@ export class AmapMapAdapter {
     if (!this.geolocation) return;
     this.geolocation.getCurrentPosition(callback);
   }
+}
+
+
+export function persistRoute(route: IndexedAmapRoute): StoredRoute {
+  return {
+    path: route.path.map(p => { const wgs = fromAmapGcj02({...p, crs: "GCJ-02"}); return {lat: wgs.lat, lon: wgs.lon}; }),
+    steps: route.steps.map(s => ({index: s.index, instruction: s.instruction, start_distance_m: s.startDistanceM, end_distance_m: s.endDistanceM})),
+    total_distance_m: route.totalDistanceM,
+    total_duration_s: route.totalDurationS,
+  };
+}
+
+export function restoreRoute(route: StoredRoute): IndexedAmapRoute {
+  return {
+    path: route.path.map(p => toAmapGcj02(p)),
+    steps: route.steps.map(s => ({index: s.index, instruction: s.instruction, startDistanceM: s.start_distance_m, endDistanceM: s.end_distance_m})),
+    totalDistanceM: route.total_distance_m,
+    totalDurationS: route.total_duration_s,
+  };
 }

@@ -25,7 +25,7 @@ import {
   type OcrControlMode,
   type PoiDestination,
   type RouteAlternative,
-  createInMemorySessionRepository,
+
 } from "./state/navigation-types";
 import {
   clampSplitRatio,
@@ -47,6 +47,8 @@ import {
 } from "./state/ui-helpers";
 import {
   AmapMapAdapter,
+  persistRoute,
+  restoreRoute,
   fromAmapLngLatTuple,
   gcj02ToTuple,
   toAmapLngLatTuple,
@@ -55,6 +57,13 @@ import { DemoPlaybackEngine, type DemoPlaybackTick } from "./adapters/demo-playb
 import { MapCameraController } from "./adapters/map-camera-controller";
 import { MjpegVideoViewport, projectNormalizedBboxToContain } from "./adapters/video-viewport";
 import { VisionGatewayClient } from "./adapters/vision-gateway-client";
+
+import {
+  NavigationSessionRepository,
+  StaleMutationError,
+  type SessionDestination,
+  type SessionSnapshot,
+} from "./adapters/navigation-session-repository";
 
 export interface MapClickAction {
   target: "origin" | "destination";
@@ -104,6 +113,8 @@ export interface LiveGpsStreamClientOptions {
   latestUrl: string;
   onFix: (fix: LiveGpsFixPayload, initialAgeMs?: number) => void;
   onHeartbeat: () => void;
+  onReconnect?: () => Promise<void>;
+  onDisconnect?: () => void;
   fetchImpl?: typeof fetch;
   createWebSocket?: (url: string) => WebSocket;
 }
@@ -144,6 +155,8 @@ const DEMO_TICK_INTERVAL_MS = 250;
 export class LiveGpsStreamClient {
   private readonly opts: LiveGpsStreamClientOptions;
   private running = false;
+  private acceptingFrames = true;
+  private snapshotGeneration = 0;
   private ws: WebSocket | null = null;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,12 +166,17 @@ export class LiveGpsStreamClient {
     this.opts = opts;
   }
 
+  isRunning(): boolean {
+    return this.running;
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.acceptingFrames = true;
     this.reconnectAttempt = 0;
-    void this.fetchInitialLatest();
     this.openSocket();
+    if (!this.opts.onReconnect) void this.fetchInitialLatest();
     this.heartbeatTimer = setInterval(() => {
       if (this.running) {
         this.opts.onHeartbeat();
@@ -168,6 +186,8 @@ export class LiveGpsStreamClient {
 
   stop(): void {
     this.running = false;
+    this.acceptingFrames = false;
+    this.snapshotGeneration++;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -177,6 +197,7 @@ export class LiveGpsStreamClient {
       this.heartbeatTimer = null;
     }
     if (this.ws !== null) {
+      this.ws.onopen = null;
       this.ws.onclose = null;
       this.ws.onmessage = null;
       this.ws.onerror = null;
@@ -186,6 +207,8 @@ export class LiveGpsStreamClient {
   }
 
   private async fetchInitialLatest(): Promise<void> {
+    const generation = this.snapshotGeneration;
+    const requestedAt = Date.now();
     const fetchFn = this.opts.fetchImpl ?? fetch;
     try {
       const resp = await fetchFn(this.opts.latestUrl);
@@ -195,8 +218,8 @@ export class LiveGpsStreamClient {
         age_ms?: number | null;
         fix?: LiveGpsFixPayload | null;
       };
-      if (this.running && body.active && body.fix) {
-        this.opts.onFix(body.fix, body.age_ms ?? 0);
+      if (this.running && generation === this.snapshotGeneration && body.active && body.fix) {
+        this.opts.onFix(body.fix, (body.age_ms ?? 0) + Math.max(0, Date.now() - requestedAt));
       }
     } catch {
       // Initial snapshot is best-effort; WebSocket stream handles recovery
@@ -214,13 +237,29 @@ export class LiveGpsStreamClient {
       return;
     }
     this.ws = socket;
+    this.snapshotGeneration++;
 
-    socket.onopen = () => {
-      this.reconnectAttempt = 0;
+    socket.onopen = async () => {
+      if (!this.running || this.ws !== socket) return;
+      if (!this.opts.onReconnect) {
+        this.reconnectAttempt = 0;
+        this.acceptingFrames = true;
+        return;
+      }
+      this.acceptingFrames = false;
+      try {
+        await this.opts.onReconnect();
+        if (!this.running || this.ws !== socket) return;
+        this.reconnectAttempt = 0;
+        this.acceptingFrames = true;
+        await this.fetchInitialLatest();
+      } catch {
+        if (this.ws === socket) socket.close();
+      }
     };
 
     socket.onmessage = (event: { data: string }) => {
-      if (!this.running) return;
+      if (!this.running || this.ws !== socket || !this.acceptingFrames) return;
       try {
         const parsed = JSON.parse(event.data) as LiveGpsFixPayload;
         if (typeof parsed.lat === "number" && typeof parsed.lon === "number") {
@@ -232,8 +271,11 @@ export class LiveGpsStreamClient {
     };
 
     socket.onclose = () => {
-      if (!this.running) return;
+      if (!this.running || this.ws !== socket) return;
       this.ws = null;
+      this.snapshotGeneration++;
+      this.acceptingFrames = false;
+      this.opts.onDisconnect?.();
       this.scheduleReconnect();
     };
   }
@@ -398,7 +440,28 @@ function bootstrapAmapPage(): void {
   // 核心适配器、端口与状态 Store
   const mapAdapter = new AmapMapAdapter();
   const cameraController = new MapCameraController();
-  const sessionRepo = createInMemorySessionRepository();
+  const sessionRepo = new NavigationSessionRepository();
+  const sessionRecoveryEl = document.querySelector<HTMLDivElement>("#session-recovery")!;
+  const sessionStatusEl = document.querySelector<HTMLSpanElement>("#session-status")!;
+  const btnSessionRetry = document.querySelector<HTMLButtonElement>("#btn-session-retry")!;
+  const mapFaultEl = document.querySelector<HTMLDivElement>("#map-fault")!;
+  const mapFaultTextEl = document.querySelector<HTMLSpanElement>("#map-fault-text")!;
+  const btnMapRetry = document.querySelector<HTMLButtonElement>("#btn-map-retry")!;
+  const mapSkeletonEl = document.querySelector<HTMLDivElement>("#map-skeleton")!;
+  const rerouteStatusEl = document.querySelector<HTMLDivElement>("#reroute-status")!;
+  const rerouteStatusTextEl = document.querySelector<HTMLSpanElement>("#reroute-status-text")!;
+  const btnRerouteRetry = document.querySelector<HTMLButtonElement>("#btn-reroute-retry")!;
+  let sessionReady = false;
+  let sessionBusy = false;
+  let disposed = false;
+  let recoveryAttempt = 0;
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let recoveryFlight: Promise<void> | null = null;
+  let activeIndexedRoute: IndexedAmapRoute | null = null;
+  let pendingCreateKey: string | null = null;
+  let mapInitFlight = false;
+  let mapInitAttempt = 0;
+  let mapRetryTimer: ReturnType<typeof setTimeout> | null = null;
   const cameraPort = new VisionGatewayClient({
     onCameraStateChange: (cameraState, error) => {
       store.dispatch({ type: "CAMERA_STATE_CHANGED", state: cameraState, error: error ?? null });
@@ -464,7 +527,7 @@ function bootstrapAmapPage(): void {
   let hasStickyStatusAlert = false;
   let searchSeq = 0;
   let stagedSeq = 0;
-  let sessionSeq = 0;
+
   let pageEpoch = 0;
   let geolocationSeq = 0;
   let stagedSearchSeq = 0;
@@ -579,18 +642,56 @@ function bootstrapAmapPage(): void {
     onSnapshot: renderLiveSnapshot,
     requestRecalculateRoute: async (originGcj: GcjPoint) => {
       const session = store.getState().activeSession;
-      if (!session || !destLngLat || !mapAdapter.hasDriving()) return null;
+      if (disposed || !session || !destLngLat || !mapAdapter.hasDriving()) return null;
+      if (!sessionReady || sessionBusy) return null;
       store.dispatch({ type: "NAVIGATION_REROUTE_STARTED" });
-      setOrigin([originGcj.lon, originGcj.lat], "偏航重算起点");
       const candidates = await planDrivingCandidates([originGcj.lon, originGcj.lat], destLngLat, true);
       const current = store.getState().activeSession;
-      if (!current || current.sessionId !== session.sessionId || current.targetRevision !== session.targetRevision) return null;
+      if (
+        disposed ||
+        !sessionReady ||
+        sessionBusy ||
+        !current ||
+        current.sessionId !== session.sessionId ||
+        current.targetRevision !== session.targetRevision
+      ) {
+        return null;
+      }
       if (candidates && candidates.length > 0) {
         const best = candidates[0];
-        mapAdapter.renderRoutePolyline(best.pathTuples);
-        store.dispatch({ type: "NAVIGATION_REROUTE_RESOLVED", routeId: best.meta.routeId });
-        void sessionRepo.updateRoute(current.sessionId, current.destination, best.meta.routeId, current.targetRevision);
-        return best.indexed;
+        sessionBusy = true;
+        renderFromState(store.getState());
+        try {
+          await sessionRepo.updateRoute({
+            destination: toSessionDestination(current.destination),
+            route_id: best.meta.routeId,
+            route: persistRoute(best.indexed),
+          });
+          const refreshed = store.getState().activeSession;
+          if (
+            disposed ||
+            !sessionReady ||
+            !refreshed ||
+            refreshed.sessionId !== current.sessionId ||
+            refreshed.targetRevision !== current.targetRevision
+          ) {
+            return null;
+          }
+          setOrigin([originGcj.lon, originGcj.lat], "偏航重算起点");
+          activeIndexedRoute = best.indexed;
+          mapAdapter.renderRoutePolyline(best.pathTuples);
+          store.dispatch({ type: "NAVIGATION_REROUTE_RESOLVED", routeId: best.meta.routeId });
+          return best.indexed;
+        } catch (error) {
+          sessionFault(error);
+          return null;
+        } finally {
+          sessionBusy = false;
+          flushPendingProgressIfNeeded();
+          if (!disposed) {
+            renderFromState(store.getState());
+          }
+        }
       }
       store.dispatch({ type: "NAVIGATION_REROUTE_FAILED", error: "当前位置无可达驾车路线" });
       return null;
@@ -600,7 +701,9 @@ function bootstrapAmapPage(): void {
   const liveStreamClient = new LiveGpsStreamClient({
     wsUrl: liveWsUrl,
     latestUrl: "/api/gps/latest",
-    onFix: (fix, initialAgeMs) => liveController.ingestFix(fix, Date.now(), initialAgeMs ?? 0),
+    onFix: (fix, initialAgeMs) => { if (sessionReady && !sessionBusy) liveController.ingestFix(fix, Date.now(), initialAgeMs ?? 0); },
+    onReconnect: () => recoverSession(),
+    onDisconnect: () => { if (store.getState().appMode === "live") sessionFault(new Error("后端连接中断")); },
     onHeartbeat: () => liveController.tickHeartbeat(),
   });
 
@@ -644,7 +747,25 @@ function bootstrapAmapPage(): void {
     footerStagedChange.style.display = drawerVm.panelMode === "staged_change" ? "grid" : "none";
 
     // 5. 开始导航按钮门禁（UI-05, UI-49）
-    btnStartNavigation.disabled = !drawerVm.startAllowed;
+    btnStartNavigation.disabled = !sessionReady || sessionBusy || !drawerVm.startAllowed;
+    btnModeLive.disabled ||= !sessionReady || sessionBusy;
+    btnModeDemo.disabled ||= !sessionReady || sessionBusy;
+    btnConfirmEnd.disabled = !sessionReady || sessionBusy;
+    btnCancelEnd.disabled = sessionBusy;
+    btnCancelStaged.disabled = sessionBusy;
+    btnStagedSearch.disabled = sessionBusy;
+    btnChangeDestination.disabled = !sessionReady || sessionBusy;
+    inputStagedKeyword.disabled = sessionBusy;
+    btnRerouteRetry.disabled = !sessionReady || sessionBusy;
+    btnSessionRetry.disabled = Boolean(recoveryFlight);
+    btnSessionRetry.setAttribute("aria-busy", String(Boolean(recoveryFlight)));
+    btnMapRetry.disabled = mapInitFlight;
+    btnMapRetry.setAttribute("aria-busy", String(mapInitFlight));
+    (panelPreNav as HTMLElement & {inert: boolean}).inert = !sessionReady || sessionBusy;
+    (panelStagedChange as HTMLElement & {inert: boolean}).inert = !sessionReady || sessionBusy;
+    rerouteStatusEl.style.display = state.activeSession?.rerouting || state.activeSession?.rerouteError ? "flex" : "none";
+    rerouteStatusTextEl.textContent = state.activeSession?.rerouting ? "正在重新规划路线…" : (state.activeSession?.rerouteError ?? "");
+    btnRerouteRetry.style.display = state.activeSession?.rerouteError ? "inline-flex" : "none";
     startNavReasonEl.textContent = drawerVm.startAllowed ? "" : (drawerVm.startDisabledReason ?? "");
 
     // 6. 导航中控制卡数据（UI-19, UI-30, UI-41/42）
@@ -658,7 +779,7 @@ function bootstrapAmapPage(): void {
 
     // 7. 分段换目的地提交门禁（UI-20）
     btnCommitStaged.disabled = !(
-      state.stagedChange.active &&
+      sessionReady && !sessionBusy && state.stagedChange.active &&
       state.stagedChange.status === "ready" &&
       state.stagedChange.draftRoutes.length > 0
     );
@@ -681,6 +802,8 @@ function bootstrapAmapPage(): void {
       demoPlaybackStatusEl.textContent = demoBar.statusLabel;
       btnDemoPauseResume.style.display = demoBar.canPause || demoBar.canResume ? "inline-flex" : "none";
       btnDemoPauseResume.textContent = demoBar.canPause ? "⏸ 暂停" : "▶ 继续";
+      btnDemoPauseResume.disabled = !sessionReady || sessionBusy;
+      btnDemoRestart.disabled = !sessionReady || sessionBusy;
     }
 
     // 10. 结束导航二次确认弹窗（UI-31）
@@ -758,6 +881,9 @@ function bootstrapAmapPage(): void {
     btnOcrAuto.classList.toggle("active", state.ocr.control === "auto");
     btnOcrOn.classList.toggle("active", state.ocr.control === "on");
     btnOcrOff.classList.toggle("active", state.ocr.control === "off");
+    btnOcrAuto.disabled = !sessionReady || sessionBusy;
+    btnOcrOn.disabled = !sessionReady || sessionBusy;
+    btnOcrOff.disabled = !sessionReady || sessionBusy;
     btnOcrAuto.setAttribute("aria-pressed", String(state.ocr.control === "auto"));
     btnOcrOn.setAttribute("aria-pressed", String(state.ocr.control === "on"));
     btnOcrOff.setAttribute("aria-pressed", String(state.ocr.control === "off"));
@@ -863,9 +989,10 @@ function bootstrapAmapPage(): void {
         },
         arrived: tick.arrived,
       });
-      syncSessionProgress();
+
       if (tick.arrived) {
         stopDemoTicker();
+        void syncSessionProgress(true);
       }
     }, DEMO_TICK_INTERVAL_MS);
   }
@@ -903,16 +1030,275 @@ function bootstrapAmapPage(): void {
     );
   }
 
-  function syncSessionProgress(): void {
-    const session = store.getState().activeSession;
-    if (!session) return;
-    void sessionRepo.updateProgress(session.sessionId, {
-      remainingDistanceM: session.remainingDistanceM,
-      etaSeconds: session.etaSeconds,
-      maneuver: session.maneuver,
-      arrivedNoticeVisible: session.arrivedNoticeVisible,
-    });
+  function toSessionDestination(destination: PoiDestination): SessionDestination {
+    return {poi_id: destination.poiId, name: destination.name, address: destination.address,
+      aliases: destination.aliases, position: {lat: destination.position.lat, lon: destination.position.lon}};
   }
+
+  function sessionFault(error: unknown): void {
+    if (disposed) return;
+    sessionReady = false;
+    store.dispatch({ type: "BACKEND_CONNECTION_CHANGED", connected: false });
+    stopDemoTicker();
+    demoEngine?.pause();
+    if (store.getState().demoPlayback.status === "playing") {
+      store.dispatch({ type: "DEMO_PAUSE" });
+    }
+    sessionRecoveryEl.style.display = "flex";
+    sessionStatusEl.textContent = `导航会话恢复中：${error instanceof Error ? error.message : "连接失败"}`;
+    if (store.getState().appMode === "live") {
+      store.dispatch({ type: "LIVE_GPS_UPDATED", level: "unavailable", accuracyM: null, ageMs: null, positionWgs84: null, headingDeg: null });
+    }
+    renderFromState(store.getState());
+    if (!recoveryTimer && !recoveryFlight) {
+      const delay = Math.min(30000, 1000 * 2 ** Math.min(recoveryAttempt++, 5));
+      recoveryTimer = setTimeout(() => { recoveryTimer = null; void recoverSession().catch(() => {}); }, delay);
+    }
+  }
+
+  function renderRestoredRoute(): void {
+    if (!activeIndexedRoute || !mapAdapter.isMounted()) return;
+    mapAdapter.renderRoutePolyline(extractRouteTuples(activeIndexedRoute));
+    if (originLngLat) mapAdapter.setOriginMarker(originLngLat, "路线起点");
+    if (destLngLat) mapAdapter.setDestinationMarker(destLngLat, destName);
+  }
+
+  function ensureIdleLiveStreamStarted(): void {
+    const state = store.getState();
+    if (disposed || !sessionReady || state.activeSession || state.appMode !== "live") return;
+    applyModeUI("live");
+    if (!liveStreamClient.isRunning()) {
+      liveController.setMode("live");
+      liveStreamClient.start();
+    }
+    updatePointsDisplay();
+  }
+
+  function restoreSession(
+    record: SessionSnapshot,
+    options?: {
+      preserveLiveGps?: boolean;
+      initialRemainingDistanceM?: number | null;
+      initialEtaSeconds?: number | null;
+      initialManeuver?: AppState["activeSession"] extends infer T
+        ? T extends { maneuver: infer M }
+          ? M
+          : null
+        : null;
+    },
+  ): void {
+    pageEpoch += 1;
+    searchGuard.invalidateSession();
+    stopDemoTicker();
+    activeIndexedRoute = restoreRoute(record.route);
+    const destination: PoiDestination = {
+      poiId: record.destination.poi_id,
+      name: record.destination.name,
+      address: record.destination.address ?? undefined,
+      aliases: record.destination.aliases,
+      position: record.destination.position,
+    };
+    const oldSession = store.getState().activeSession;
+    if (oldSession && oldSession.sessionId !== record.session_id) {
+      cameraPort.stopEventStream();
+      videoViewport.detach();
+    }
+    if (record.mode === "demo") liveStreamClient.stop();
+    const preserveLiveGps = Boolean(options?.preserveLiveGps && record.mode === "live");
+    if (!preserveLiveGps) {
+      liveController.setMode(record.mode);
+    }
+    const maneuver = record.progress.maneuver;
+    demoEngine = record.mode === "demo" ? new DemoPlaybackEngine(activeIndexedRoute) : null;
+    const isRecordArrived = record.lifecycle_state === "arrived_nearby";
+    const tick = demoEngine?.restore(record.demo_distance_m, isRecordArrived);
+    const arrived = isRecordArrived || Boolean(tick?.arrived);
+    const restoredManeuver =
+      record.mode === "demo" && maneuver
+        ? {
+            instruction: maneuver.instruction,
+            nextInstruction: maneuver.next_instruction,
+            distanceM: maneuver.distance_m,
+            stepIndex: maneuver.step_index ?? undefined,
+          }
+        : options?.initialManeuver ?? null;
+    store.dispatch({
+      type: "RESTORE_NAVIGATION",
+      mode: record.mode,
+      arrived,
+      preserveGps: preserveLiveGps,
+      session: {
+        sessionId: record.session_id,
+        targetRevision: record.target_revision,
+        destination,
+        routeId: record.route_id,
+        remainingDistanceM:
+          record.mode === "demo"
+            ? tick!.remainingDistanceM
+            : (options?.initialRemainingDistanceM ?? null),
+        etaSeconds:
+          record.mode === "demo"
+            ? tick!.etaSeconds
+            : (options?.initialEtaSeconds ?? null),
+        maneuver: restoredManeuver,
+        arrivedNoticeVisible: arrived,
+        rerouting: false,
+        rerouteError: null,
+      },
+      demoPlayback: tick
+        ? {
+            status: tick.status,
+            stepIndex: tick.currentStepIndex,
+            distanceAlongM: tick.distanceAlongM,
+            currentPositionWgs84: tick.positionWgs84,
+            headingDeg: tick.headingDeg,
+          }
+        : { status: "idle", stepIndex: 0, distanceAlongM: 0, currentPositionWgs84: null, headingDeg: null },
+      ocrControl: record.ocr_control,
+    });
+    originLngLat = toAmapLngLatTuple(record.route.path[0]);
+    destLngLat = toAmapLngLatTuple(destination.position);
+    destName = destination.name;
+    applyModeUI(record.mode);
+    renderRestoredRoute();
+    if (record.mode === "live") {
+      liveController.setActiveRoute(activeIndexedRoute, arrived);
+      clampLayoutSplitRatio();
+      liveStreamClient.start();
+      cameraPort.startEventStream();
+      void cameraPort
+        .activate(record.session_id, record.target_revision, destination, record.ocr_control)
+        .then(async (ok) => {
+          if (!ok || disposed) return;
+          const nowState = store.getState();
+          if (
+            nowState.appMode !== "live" ||
+            nowState.activeSession?.sessionId !== record.session_id ||
+            nowState.activeSession?.targetRevision !== record.target_revision
+          ) {
+            return;
+          }
+          await cameraPort.setOcrMode(nowState.ocr.control, {
+            sessionId: record.session_id,
+            gpsHealth: nowState.gpsHealth.level,
+            remainingDistanceM: nowState.activeSession.remainingDistanceM,
+          });
+          await cameraPort.updateNavContext(
+            record.session_id,
+            nowState.activeSession.remainingDistanceM,
+            nowState.gpsHealth.level,
+          );
+        });
+    } else {
+      cameraPort.stopEventStream();
+      videoViewport.detach();
+      if (tick && mapAdapter.isMounted()) renderDemoVehicle(tick);
+    }
+    updatePointsDisplay();
+  }
+
+  function recoverSession(): Promise<void> {
+    if (recoveryFlight) return recoveryFlight;
+    if (disposed) return Promise.reject(new Error("页面已关闭"));
+    sessionReady = false;
+    if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = null; }
+    renderFromState(store.getState());
+    recoveryFlight = (async () => {
+      try {
+        const previous = sessionRepo.snapshot;
+        const record = await sessionRepo.discover();
+        if (disposed) return;
+        const current = store.getState().activeSession;
+        const changed = record && (!current || current.sessionId !== record.session_id || previous?.revision !== record.revision || sessionRecoveryEl.style.display !== "none");
+        if (changed && record) {
+          restoreSession(record);
+        } else if (!record && current) {
+          const prevMode = store.getState().appMode;
+          clearMapSessionState();
+          activeIndexedRoute = null;
+          store.dispatch({ type: "CONFIRM_END_NAVIGATION" });
+          cameraPort.stopEventStream();
+          videoViewport.detach();
+          if (prevMode === "live") {
+            void cameraPort.release(current.sessionId);
+          }
+        }
+        sessionReady = true;
+        if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = null; }
+        if (!record && !store.getState().activeSession) {
+          ensureIdleLiveStreamStarted();
+        }
+        store.dispatch({ type: "BACKEND_CONNECTION_CHANGED", connected: true });
+        pendingCreateKey = null;
+        recoveryAttempt = 0;
+        sessionRecoveryEl.style.display = "none";
+        mapSkeletonEl.style.display = mapAdapter.isMounted() ? "none" : "flex";
+        recoveryFlight = null;
+        renderFromState(store.getState());
+        flushPendingProgressIfNeeded();
+      } catch (error) {
+        recoveryFlight = null;
+        sessionFault(error);
+        throw error;
+      }
+    })();
+    return recoveryFlight;
+  }
+
+  let progressFlight = false;
+  let progressPending = false;
+  function flushPendingProgressIfNeeded(): void {
+    if (progressPending && !progressFlight && !sessionBusy && sessionReady && !disposed) {
+      progressPending = false;
+      void syncSessionProgress(true);
+    }
+  }
+  async function syncSessionProgress(immediate = false): Promise<void> {
+    if (disposed) return;
+    const state = store.getState();
+    const session = state.activeSession;
+    if (!session || !sessionReady || sessionBusy) {
+      if (immediate && session && sessionReady) {
+        progressPending = true;
+      }
+      return;
+    }
+    if (progressFlight) { progressPending ||= immediate; return; }
+    progressFlight = true;
+    try {
+      const m = session.maneuver;
+      await sessionRepo.updateState({
+        lifecycle_state: state.lifecycle === "arrived_nearby" ? "arrived_nearby" : state.appMode === "demo" && state.demoPlayback.status === "paused" ? "paused_demo" : "navigating",
+        ...(state.appMode === "demo" ? { demo_distance_m: state.demoPlayback.distanceAlongM } : {}),
+        ocr_control: state.ocr.control,
+        progress: {
+          remaining_distance_m: session.remainingDistanceM,
+          eta_seconds: session.etaSeconds,
+          maneuver: m ? { instruction: m.instruction, next_instruction: m.nextInstruction, distance_m: m.distanceM, step_index: m.stepIndex } : null,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof StaleMutationError)) {
+        sessionFault(error);
+      }
+    } finally {
+      progressFlight = false;
+      flushPendingProgressIfNeeded();
+    }
+  }
+  const progressTimer = setInterval(() => { void syncSessionProgress(); }, 5000);
+  btnSessionRetry.addEventListener("click", () => { void recoverSession().catch(() => {}); });
+  btnMapRetry.addEventListener("click", () => { mapInitAttempt = 0; void initApp(); });
+  btnRerouteRetry.addEventListener("click", () => {
+    if (!sessionReady || sessionBusy) return;
+    const triggered = liveController.retryRecalculate();
+    if (!triggered) {
+      const remainingMs = liveController.getRerouteCooldownRemainingMs();
+      if (remainingMs > 0) {
+        rerouteStatusTextEl.textContent = `重算冷却中，请等待 ${Math.ceil(remainingMs / 1000)} 秒后再试`;
+      }
+    }
+  });
 
   function updatePointsDisplay(): void {
     const mode = store.getState().appMode;
@@ -1075,24 +1461,26 @@ function bootstrapAmapPage(): void {
           return;
         }
 
-        const routes = status === "complete" && Array.isArray(result?.routes)
-          ? result.routes.filter((r: any) => buildIndexedAmapRoute(r).path.length >= 2) : [];
-        if (routes.length > 0) {
+        const candidates: PlannedRouteCandidate[] = status === "complete" && Array.isArray(result?.routes)
+          ? result.routes
+              .map((r: any, idx: number) => {
+                const indexed = buildIndexedAmapRoute(r);
+                return {
+                  meta: {
+                    routeId: `route-${searchToken}-${idx}`,
+                    distanceM: indexed.totalDistanceM || r.distance || 0,
+                    durationS: indexed.totalDurationS || r.time || 0,
+                    trafficLights: r.traffic_lights ?? 0,
+                    tolls: r.tolls ?? 0,
+                  },
+                  indexed,
+                  pathTuples: extractRouteTuples(indexed),
+                };
+              })
+              .filter((c: PlannedRouteCandidate) => c.indexed.path.length >= 2)
+          : [];
+        if (candidates.length > 0) {
           hasStickyStatusAlert = false;
-          const candidates: PlannedRouteCandidate[] = routes.map((r: any, idx: number) => {
-            const indexed = buildIndexedAmapRoute(r);
-            return {
-              meta: {
-                routeId: `route-${searchToken}-${idx}`,
-                distanceM: indexed.totalDistanceM || r.distance || 0,
-                durationS: indexed.totalDurationS || r.time || 0,
-                trafficLights: r.traffic_lights ?? 0,
-                tolls: r.tolls ?? 0,
-              },
-              indexed,
-              pathTuples: extractRouteTuples(indexed),
-            };
-          });
 
           if (!isAutoRecalc) {
             previewCandidates = candidates;
@@ -1133,7 +1521,7 @@ function bootstrapAmapPage(): void {
   }
 
   function renderLiveSnapshot(snap: LiveNavSnapshot): void {
-    if (snap.mode !== "live") return;
+    if (snap.mode !== "live" || !sessionReady) return;
 
     store.dispatch({
       type: "LIVE_GPS_UPDATED",
@@ -1196,7 +1584,11 @@ function bootstrapAmapPage(): void {
 
     if (snap.gpsHealth !== "unavailable" && snap.match && liveActive) {
       if (snap.arrived && snap.gpsHealth === "normal") {
+        const wasArrived = currentState.lifecycle === "arrived_nearby";
         store.dispatch({ type: "NAVIGATION_ARRIVED" });
+        if (!wasArrived) {
+          void syncSessionProgress(true);
+        }
       } else {
         store.dispatch({
           type: "NAVIGATION_PROGRESS_UPDATED",
@@ -1210,7 +1602,7 @@ function bootstrapAmapPage(): void {
           },
         });
       }
-      syncSessionProgress();
+
 
       const sessionNow = store.getState().activeSession;
       if (sessionNow) {
@@ -1265,7 +1657,7 @@ function bootstrapAmapPage(): void {
 
   function switchAppMode(mode: AmapAppMode): void {
     const prevState = store.getState();
-    if (!canSwitchAppMode(prevState)) return;
+    if (!sessionReady || sessionBusy || !canSwitchAppMode(prevState)) return;
     if (prevState.appMode === "live" && mode !== "live" && prevState.camera.state !== "off") {
       void cameraPort.release();
     }
@@ -1290,7 +1682,7 @@ function bootstrapAmapPage(): void {
 
   function searchNearbyPoi(rawInput: string): void {
     const cleanInput = rawInput.trim();
-    if (!cleanInput) return;
+    if (!sessionReady || sessionBusy || !cleanInput) return;
 
     if (!mapAdapter.hasPlaceSearch()) {
       setErrorTextChild(statusEl, "搜索插件尚未就绪，请稍候");
@@ -1449,21 +1841,24 @@ function bootstrapAmapPage(): void {
 
             mapAdapter.searchDriving(startTuple, [poiLng, poiLat], (rStatus: string, rResult: any) => {
               if (!isCurrent() || store.getState().stagedChange.requestToken !== token) return;
-              const routes = rStatus === "complete" && Array.isArray(rResult?.routes)
-                ? rResult.routes.filter((r: any) => buildIndexedAmapRoute(r).path.length >= 2) : [];
-              if (routes.length > 0) {
-                stagedCandidates = routes.map((r: any, idx: number) => {
-                  const indexed = buildIndexedAmapRoute(r);
-                  return {
-                    meta: {
-                      routeId: `staged-route-${token}-${idx}`,
-                      distanceM: indexed.totalDistanceM || r.distance || 0,
-                      durationS: indexed.totalDurationS || r.time || 0,
-                    },
-                    indexed,
-                    pathTuples: extractRouteTuples(indexed),
-                  };
-                });
+              const candidates: PlannedRouteCandidate[] = rStatus === "complete" && Array.isArray(rResult?.routes)
+                ? rResult.routes
+                    .map((r: any, idx: number) => {
+                      const indexed = buildIndexedAmapRoute(r);
+                      return {
+                        meta: {
+                          routeId: `staged-route-${token}-${idx}`,
+                          distanceM: indexed.totalDistanceM || r.distance || 0,
+                          durationS: indexed.totalDurationS || r.time || 0,
+                        },
+                        indexed,
+                        pathTuples: extractRouteTuples(indexed),
+                      };
+                    })
+                    .filter((c: PlannedRouteCandidate) => c.indexed.path.length >= 2)
+                : [];
+              if (candidates.length > 0) {
+                stagedCandidates = candidates;
                 store.dispatch({
                   type: "STAGED_ROUTE_RESOLVED",
                   requestToken: token,
@@ -1589,51 +1984,57 @@ function bootstrapAmapPage(): void {
   });
 
   // 开始导航（UI-05, UI-08, UI-14, UI-43, UI-49）
-  btnStartNavigation.addEventListener("click", () => {
+  btnStartNavigation.addEventListener("click", async () => {
     const state = store.getState();
     const gate = canStartNavigation(state);
-    if (!gate.allowed) return;
+    if (!sessionReady || sessionBusy || !gate.allowed) return;
 
     const chosen = previewCandidates[state.routePreview.selectedIndex];
     if (!chosen || !state.routePreview.destination) return;
 
-    pageEpoch += 1;
-    searchGuard.invalidateSession();
+    sessionBusy = true;
+    renderFromState(store.getState());
+    let created: SessionSnapshot;
+    try {
+      pendingCreateKey ??= Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, "0")).join("");
+      created = await sessionRepo.createSession({client_request_id: pendingCreateKey, mode: state.appMode,
+        destination: toSessionDestination(state.routePreview.destination), route_id: chosen.meta.routeId, route: persistRoute(chosen.indexed)});
+    } catch (error) { sessionBusy = false; flushPendingProgressIfNeeded(); sessionFault(error); return; }
+    sessionBusy = false;
+    pendingCreateKey = null;
+    if (disposed || !sessionReady || created.lifecycle_state === "ended" || created.lifecycle_state === "expired") {
+      flushPendingProgressIfNeeded();
+      if (!disposed) void recoverSession().catch(() => {});
+      return;
+    }
     speechRecognitionInstance?.abort();
     isRecording = false;
     btnVoiceSearch.classList.remove("recording");
     btnVoiceSearch.textContent = "🎤 点击开始语音输入目的地";
-    const sessionId = `${state.appMode}-${++sessionSeq}`;
-    if (state.appMode === "live") clampLayoutSplitRatio();
-    store.dispatch({ type: "START_NAVIGATION", sessionId });
     mapAdapter.clearPoiMarkers();
-    mapAdapter.renderRoutePolyline(chosen.pathTuples);
-
-    void sessionRepo.createSession({
-      sessionId,
-      targetRevision: 1,
-      mode: state.appMode,
-      destination: state.routePreview.destination,
-      routeId: chosen.meta.routeId,
+    store.dispatch({ type: "BACKEND_CONNECTION_CHANGED", connected: true });
+    const firstStep = chosen.indexed.steps[0];
+    restoreSession(created, {
+      preserveLiveGps: created.mode === "live",
+      initialRemainingDistanceM: chosen.meta.distanceM,
+      initialEtaSeconds: chosen.meta.durationS,
+      initialManeuver: firstStep
+        ? {
+            instruction: firstStep.instruction,
+            nextInstruction: chosen.indexed.steps[1]?.instruction ?? null,
+            distanceM: chosen.meta.distanceM,
+            stepIndex: firstStep.index,
+          }
+        : null,
     });
-
-    if (state.appMode === "live") {
-      liveController.setActiveRoute(chosen.indexed);
-      cameraController.reset();
-      lastDistanceToNextManeuverM = null;
-      lastPushedNavContextKey = "";
-      lastPushedNavContextAt = 0;
-      applyFollowCameraIfNeeded();
-      cameraPort.startEventStream();
-      void cameraPort.activate(sessionId, 1, state.routePreview.destination);
-    } else {
-      // Demo: 确定性步进器，绝不触发相机/OCR
-      demoEngine = new DemoPlaybackEngine(chosen.indexed);
+    if (created.mode === "demo" && demoEngine && created.lifecycle_state === "navigating" && created.demo_distance_m === 0) {
       const firstTick = demoEngine.start();
-      cameraController.reset();
+      store.dispatch({ type: "DEMO_RESUME" });
       renderDemoVehicle(firstTick);
       startDemoTicker();
     }
+    flushPendingProgressIfNeeded();
+
   });
 
   // 导航语音开关（UI-41, UI-42）
@@ -1645,6 +2046,7 @@ function bootstrapAmapPage(): void {
 
   // 分段更换目的地（UI-20）
   btnChangeDestination.addEventListener("click", () => {
+    if (!sessionReady || sessionBusy) return;
     stagedSearchSeq += 1;
     stagedCandidates = [];
     inputStagedKeyword.value = "";
@@ -1661,30 +2063,48 @@ function bootstrapAmapPage(): void {
     }
   });
   btnCancelStaged.addEventListener("click", () => {
+    if (sessionBusy) return;
     stagedSearchSeq += 1;
     stagedCandidates = [];
     store.dispatch({ type: "CANCEL_STAGED_CHANGE" });
   });
-  btnCommitStaged.addEventListener("click", () => {
+  btnCommitStaged.addEventListener("click", async () => {
+    if (!sessionReady || sessionBusy) return;
     const prevState = store.getState();
     const chosen = stagedCandidates[prevState.stagedChange.selectedIndex];
     if (!chosen || prevState.stagedChange.status !== "ready" || chosen.meta.routeId !== prevState.stagedChange.draftRoutes[prevState.stagedChange.selectedIndex]?.routeId || !prevState.stagedChange.draftDestination || !prevState.activeSession) return;
+    sessionBusy = true;
+    renderFromState(store.getState());
+    let updated: SessionSnapshot;
+    try {
+      updated = await sessionRepo.updateRoute({
+        destination: toSessionDestination(prevState.stagedChange.draftDestination),
+        route_id: chosen.meta.routeId,
+        route: persistRoute(chosen.indexed),
+      });
+    } catch (error) {
+      sessionBusy = false;
+      flushPendingProgressIfNeeded();
+      sessionFault(error);
+      return;
+    }
+    sessionBusy = false;
+    if (disposed || !sessionReady) {
+      flushPendingProgressIfNeeded();
+      if (!disposed) renderFromState(store.getState());
+      return;
+    }
+    activeIndexedRoute = chosen.indexed;
     searchGuard.invalidateSession();
 
     const newDest = prevState.stagedChange.draftDestination;
-    store.dispatch({ type: "COMMIT_STAGED_CHANGE" });
+    store.dispatch({ type: "COMMIT_STAGED_CHANGE", targetRevision: updated.target_revision });
     const nextSession = store.getState().activeSession;
 
     setDestination(toAmapLngLatTuple(newDest.position), newDest.name);
     mapAdapter.renderRoutePolyline(chosen.pathTuples);
 
     if (nextSession) {
-      void sessionRepo.updateRoute(
-        nextSession.sessionId,
-        nextSession.destination,
-        nextSession.routeId,
-        nextSession.targetRevision,
-      );
       if (store.getState().appMode === "live") {
         liveController.setActiveRoute(chosen.indexed);
         lastDistanceToNextManeuverM = null;
@@ -1694,7 +2114,7 @@ function bootstrapAmapPage(): void {
         lastPushedNavContextAt = 0;
         void cameraPort.updateTarget(
           nextSession.sessionId,
-          nextSession.targetRevision,
+          updated.target_revision,
           nextSession.destination,
         );
       } else {
@@ -1706,10 +2126,12 @@ function bootstrapAmapPage(): void {
       }
     }
     stagedCandidates = [];
+    flushPendingProgressIfNeeded();
   });
 
   // Demo 底部播放控制（UI-45, UI-46）
   btnDemoPauseResume.addEventListener("click", () => {
+    if (!sessionReady || sessionBusy) return;
     const status = store.getState().demoPlayback.status;
     if (status === "playing") {
       demoEngine?.pause();
@@ -1720,13 +2142,27 @@ function bootstrapAmapPage(): void {
       store.dispatch({ type: "DEMO_RESUME" });
       startDemoTicker();
     }
+    void syncSessionProgress(true);
   });
   btnDemoRestart.addEventListener("click", () => {
+    if (!sessionReady || sessionBusy) return;
     if (!demoEngine) return;
     const tick = demoEngine.restart();
     cameraController.reset();
     renderDemoVehicle(tick);
-    store.dispatch({ type: "DEMO_RESTART" });
+    store.dispatch({
+      type: "DEMO_RESTART",
+      originWgs84: tick.positionWgs84,
+      remainingDistanceM: tick.remainingDistanceM,
+      etaSeconds: tick.etaSeconds,
+      maneuver: {
+        instruction: tick.currentInstruction,
+        nextInstruction: tick.nextInstruction,
+        distanceM: tick.remainingDistanceM,
+        stepIndex: tick.currentStepIndex,
+      },
+    });
+    void syncSessionProgress(true);
     startDemoTicker();
   });
 
@@ -1735,10 +2171,12 @@ function bootstrapAmapPage(): void {
     store.dispatch({ type: "OPEN_END_CONFIRM" });
   });
   btnCancelEnd.addEventListener("click", () => {
+    if (sessionBusy) return;
     store.dispatch({ type: "CANCEL_END_CONFIRM" });
   });
   window.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape" && store.getState().layout.endConfirmOpen) {
+      if (sessionBusy) return;
       store.dispatch({ type: "CANCEL_END_CONFIRM" });
       return;
     }
@@ -1746,7 +2184,14 @@ function bootstrapAmapPage(): void {
       keyModal.style.display = "none";
     }
   });
-  btnConfirmEnd.addEventListener("click", () => {
+  btnConfirmEnd.addEventListener("click", async () => {
+    if (!sessionReady || sessionBusy) return;
+    sessionBusy = true;
+    renderFromState(store.getState());
+    try { await sessionRepo.endSession(); }
+    catch (error) { sessionBusy = false; flushPendingProgressIfNeeded(); sessionFault(error); return; }
+    sessionBusy = false;
+    if (disposed) return;
     const active = store.getState().activeSession;
     const mode = store.getState().appMode;
     clearFirstLockNotice();
@@ -1755,23 +2200,23 @@ function bootstrapAmapPage(): void {
     lastPushedNavContextAt = 0;
     videoViewport.detach();
     clearMapSessionState();
+    activeIndexedRoute = null;
     store.dispatch({ type: "CONFIRM_END_NAVIGATION" });
-    if (active) {
-      void sessionRepo.endSession(active.sessionId);
-    }
     if (mode === "live") {
       void cameraPort.release(active?.sessionId);
     }
+    flushPendingProgressIfNeeded();
   });
 
   // OCR 模式切换（UI-25, UI-26）与视频流容错（UI-15）
   function bindOcrButton(btn: HTMLButtonElement, mode: OcrControlMode): void {
     btn.addEventListener("click", () => {
       const state = store.getState();
-      if (state.appMode !== "live" || !isNavigationActive(state)) return;
+      if (!sessionReady || sessionBusy || state.appMode !== "live" || !isNavigationActive(state)) return;
       lastPushedNavContextKey = "";
       lastPushedNavContextAt = 0;
       store.dispatch({ type: "SET_OCR_CONTROL", control: mode });
+      void syncSessionProgress(true);
       void cameraPort.setOcrMode(mode, {
         sessionId: state.activeSession?.sessionId,
         remainingDistanceM: state.activeSession?.remainingDistanceM ?? null,
@@ -1914,13 +2359,25 @@ function bootstrapAmapPage(): void {
     renderVisionBbox(store.getState());
   });
 
-  window.addEventListener("pagehide", () => {
-    liveStreamClient.stop();
+  function disposePage(): void {
+    if (disposed) return;
+    disposed = true;
+    clearInterval(progressTimer);
+    if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = null; }
+    if (mapRetryTimer) { clearTimeout(mapRetryTimer); mapRetryTimer = null; }
+    if (splitDragRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(splitDragRafId);
+      splitDragRafId = null;
+    }
     stopDemoTicker();
+    liveStreamClient.stop();
     clearFirstLockNotice();
     cameraPort.stopEventStream();
     videoViewport.dispose();
-  });
+  }
+
+  window.addEventListener("pagehide", disposePage);
+  window.addEventListener("beforeunload", disposePage);
 
   // 紧凑地图控制区（UI-23, UI-35, UI-36, UI-38）
   btnMapOverview.addEventListener("click", () => {
@@ -2029,13 +2486,92 @@ function bootstrapAmapPage(): void {
     });
   }
 
+  // Demo 浏览器定位
+  btnLocate.addEventListener("click", () => {
+    if (
+      !mapAdapter.isMounted() ||
+      !sessionReady ||
+      sessionBusy ||
+      store.getState().appMode !== "demo" ||
+      isNavigationActive(store.getState())
+    ) {
+      return;
+    }
+    const requestEpoch = pageEpoch;
+    const token = ++geolocationSeq;
+    locationInfoEl.textContent = "正在请求浏览器定位...";
+    mapAdapter.getCurrentPosition((status: string, result: any) => {
+      if (requestEpoch !== pageEpoch || token !== geolocationSeq || store.getState().appMode !== "demo" || isNavigationActive(store.getState())) return;
+      if (status === "complete") {
+        const gcjLat = result.position.lat;
+        const gcjLon = result.position.lng;
+        const wgs = fromAmapLngLatTuple([gcjLon, gcjLat]);
+        locationInfoEl.innerHTML = "";
+        const line1 = document.createElement("strong");
+        line1.textContent = "定位成功:";
+        const line2 = document.createElement("div");
+        line2.textContent = `GCJ-02: ${gcjLon.toFixed(5)}, ${gcjLat.toFixed(5)}`;
+        const line3 = document.createElement("div");
+        line3.textContent = `WGS-84: ${wgs.lon.toFixed(5)}, ${wgs.lat.toFixed(5)}`;
+        locationInfoEl.appendChild(line1);
+        locationInfoEl.appendChild(line2);
+        locationInfoEl.appendChild(line3);
+        setOrigin([gcjLon, gcjLat], "当前自身位置");
+        if (destLngLat) {
+          void planDrivingCandidates([gcjLon, gcjLat], destLngLat);
+        }
+      } else {
+        setErrorTextChild(locationInfoEl, `定位失败: ${result?.message || "用户拒绝或网络超时"}`);
+      }
+    });
+  });
+
+  btnTextSearch.addEventListener("click", () => {
+    if (!sessionReady || sessionBusy) return;
+    searchNearbyPoi(inputPoiKeyword.value);
+  });
+
+  inputPoiKeyword.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Enter") {
+      if (!sessionReady || sessionBusy) return;
+      searchNearbyPoi(inputPoiKeyword.value);
+    }
+  });
+
+  // Demo 预设测试点（自动触发路线预览）
+  btnUsePreset.addEventListener("click", () => {
+    if (
+      !mapAdapter.isMounted() ||
+      !sessionReady ||
+      sessionBusy ||
+      store.getState().appMode !== "demo" ||
+      isNavigationActive(store.getState())
+    ) {
+      return;
+    }
+    const wgsOrigin = { crs: "WGS-84" as const, lon: 113.5786, lat: 22.3734 };
+    const wgsDest = { crs: "WGS-84" as const, lon: 113.5824, lat: 22.2816 };
+    const gcjOrigin = toAmapLngLatTuple(wgsOrigin);
+    const gcjDest = toAmapLngLatTuple(wgsDest);
+
+    setOrigin(gcjOrigin, "金鼎高新区");
+    setDestination(gcjDest, "珠海大剧院(日月贝)");
+    void planDrivingCandidates(gcjOrigin, gcjDest);
+  });
+
+  initSpeechRecognition();
+
   async function initApp(): Promise<void> {
-    applyModeUI(initialMode);
+    if (disposed || mapInitFlight || mapAdapter.isMounted()) return;
+    mapInitFlight = true;
+    if (mapRetryTimer) { clearTimeout(mapRetryTimer); mapRetryTimer = null; }
+    applyModeUI(store.getState().appMode);
     renderFromState(store.getState());
 
     try {
       statusEl.textContent = "正在联网加载底图与导航服务...";
       const AMap = await loadAmapSdk();
+      if (disposed) return;
       mapAdapter.mount(AMap, "amap-container");
 
       // UI-23: 用户拖拽或缩放地图后退出自动跟随，仅显式点击回正恢复
@@ -2047,7 +2583,7 @@ function bootstrapAmapPage(): void {
 
       // 地图点击拾取（导航前自动预览路线）
       mapAdapter.onMapClick((clickedLngLat) => {
-        if (isNavigationActive(store.getState())) return;
+        if (!sessionReady || sessionBusy || isNavigationActive(store.getState())) return;
         const action = resolveMapClickAction(
           store.getState().appMode,
           Boolean(originLngLat),
@@ -2082,67 +2618,39 @@ function bootstrapAmapPage(): void {
         }
       });
 
-      // Demo 浏览器定位
-      btnLocate.addEventListener("click", () => {
-        if (store.getState().appMode !== "demo" || isNavigationActive(store.getState())) return;
-        const requestEpoch = pageEpoch;
-        const token = ++geolocationSeq;
-        locationInfoEl.textContent = "正在请求浏览器定位...";
-        mapAdapter.getCurrentPosition((status: string, result: any) => {
-          if (requestEpoch !== pageEpoch || token !== geolocationSeq || store.getState().appMode !== "demo" || isNavigationActive(store.getState())) return;
-          if (status === "complete") {
-            const gcjLat = result.position.lat;
-            const gcjLon = result.position.lng;
-            const wgs = fromAmapLngLatTuple([gcjLon, gcjLat]);
-            locationInfoEl.innerHTML = "";
-            const line1 = document.createElement("strong");
-            line1.textContent = "定位成功:";
-            const line2 = document.createElement("div");
-            line2.textContent = `GCJ-02: ${gcjLon.toFixed(5)}, ${gcjLat.toFixed(5)}`;
-            const line3 = document.createElement("div");
-            line3.textContent = `WGS-84: ${wgs.lon.toFixed(5)}, ${wgs.lat.toFixed(5)}`;
-            locationInfoEl.appendChild(line1);
-            locationInfoEl.appendChild(line2);
-            locationInfoEl.appendChild(line3);
-            setOrigin([gcjLon, gcjLat], "当前自身位置");
-            if (destLngLat) {
-              void planDrivingCandidates([gcjLon, gcjLat], destLngLat);
-            }
-          } else {
-            setErrorTextChild(locationInfoEl, `定位失败: ${result?.message || "用户拒绝或网络超时"}`);
+      if (store.getState().activeSession) {
+        renderRestoredRoute();
+        if (demoEngine) {
+          renderDemoVehicle(demoEngine.tick(0));
+        } else {
+          if (lastVehicleGcj) {
+            mapAdapter.upsertCarMarker([lastVehicleGcj.lon, lastVehicleGcj.lat], lastVehicleHeadingDeg ?? 0);
           }
-        });
-      });
-
-      btnTextSearch.addEventListener("click", () => {
-        searchNearbyPoi(inputPoiKeyword.value);
-      });
-
-      inputPoiKeyword.addEventListener("keydown", (e: KeyboardEvent) => {
-        if (e.key === "Enter") {
-          searchNearbyPoi(inputPoiKeyword.value);
+          mapAdapter.setFitView();
         }
-      });
-
-      // Demo 预设测试点（自动触发路线预览）
-      btnUsePreset.addEventListener("click", () => {
-        const wgsOrigin = { crs: "WGS-84" as const, lon: 113.5786, lat: 22.3734 };
-        const wgsDest = { crs: "WGS-84" as const, lon: 113.5824, lat: 22.2816 };
-        const gcjOrigin = toAmapLngLatTuple(wgsOrigin);
-        const gcjDest = toAmapLngLatTuple(wgsDest);
-
-        setOrigin(gcjOrigin, "金鼎高新区");
-        setDestination(gcjDest, "珠海大剧院(日月贝)");
-        void planDrivingCandidates(gcjOrigin, gcjDest);
-      });
-
-      initSpeechRecognition();
-      switchAppMode(initialMode);
+      } else if (sessionReady) {
+        ensureIdleLiveStreamStarted();
+      }
+      mapInitAttempt = 0;
+      mapFaultEl.style.display = "none";
+      mapSkeletonEl.style.display = sessionReady ? "none" : "flex";
     } catch (err: any) {
-      setErrorTextChild(statusEl, `初始化失败: ${String(err?.message ?? err)}`);
+      mapAdapter.dispose();
+      if (disposed) return;
+      mapFaultEl.style.display = "flex";
+      mapFaultTextEl.textContent = `地图初始化失败：${String(err?.message ?? err)}`;
+      const credentials = getAmapCredentials();
+      if (err?.retryable !== false && credentials.key && credentials.securityKey && mapInitAttempt < 4) {
+        mapRetryTimer = setTimeout(() => { mapRetryTimer = null; void initApp(); }, 1000 * 2 ** mapInitAttempt++);
+      }
+    } finally {
+      mapInitFlight = false;
+      if (!disposed) renderFromState(store.getState());
     }
   }
-
+  sessionRecoveryEl.style.display = "flex";
+  sessionStatusEl.textContent = "正在恢复导航会话…";
+  void recoverSession().catch(() => {});
   void initApp();
 }
 

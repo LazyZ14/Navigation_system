@@ -130,9 +130,20 @@ export class AmapLiveController {
 
   setMode(mode: AmapAppMode): void {
     this.mode = mode;
+    this.online = false;
+    this.weakSignal = false;
+    this.lastFixWallMs = null;
+    this.accuracyM = null;
+    this.delayMs = null;
+    this.rawWgs84 = null;
+    this.displayPositionGcj = null;
+    this.displayHeadingDeg = null;
+    this.speedKmh = null;
+    this.activeRoute = null;
     this.epoch += 1;
     this.recalculating = false;
     this.recalcFailed = false;
+    this.lastRecalcTriggerMs = -Infinity;
     this.offRouteCount = 0;
     this.previousMatch = null;
     this.match = null;
@@ -141,18 +152,14 @@ export class AmapLiveController {
     this.lastSequence = null;
     this.jitterFilter.reset();
 
-    if (mode === "demo") {
-      this.online = false;
-      this.weakSignal = false;
-      this.lastFixWallMs = null;
-      this.statusText = "手动演示模式：点击地图选取起终点或使用预设测试点";
-    } else {
-      this.statusText = this.online ? "🟢 手机/GNSS 实时定位在线" : "⏳ 等待手机/GNSS 实时定位信号...";
-    }
+    this.statusText =
+      mode === "demo"
+        ? "手动演示模式：点击地图选取起终点或使用预设测试点"
+        : "⏳ 等待手机/GNSS 实时定位信号...";
     this.emitSnapshot();
   }
 
-  setActiveRoute(route: IndexedAmapRoute | null): void {
+  setActiveRoute(route: IndexedAmapRoute | null, arrived = false): void {
     this.epoch += 1;
     this.activeRoute = route;
     this.previousMatch = null;
@@ -160,7 +167,7 @@ export class AmapLiveController {
     this.offRouteCount = 0;
     this.recalculating = false;
     this.recalcFailed = false;
-    this.arrived = false;
+    this.arrived = route !== null && arrived;
   }
 
   clearRoute(): void {
@@ -185,6 +192,11 @@ export class AmapLiveController {
     const effectiveAgeMs = Math.max(0, initialAgeMs);
     this.lastFixWallMs = nowMs - effectiveAgeMs;
     this.online = effectiveAgeMs <= HEARTBEAT_TIMEOUT_MS;
+    if (!this.online) {
+      this.statusText = "⚠️ 定位快照已过期，等待实时定位";
+      this.emitSnapshot();
+      return;
+    }
 
     const sampleMs = Date.parse(fix.timestamp);
     const recvMs = Date.parse(fix.received_at);
@@ -215,9 +227,7 @@ export class AmapLiveController {
       this.displayPositionGcj = smoothed.position;
       this.displayHeadingDeg = smoothed.headingDeg;
       this.match = null;
-      this.statusText = this.online
-        ? "🟢 手机/GNSS 实时定位在线（请选择终点开始导航）"
-        : `⚠️ 实时定位信号已离线（上次更新 ${Math.round(effectiveAgeMs / 1000)}s 前）`;
+      this.statusText = "🟢 手机/GNSS 实时定位在线（请选择终点开始导航）";
       this.emitSnapshot();
       return;
     }
@@ -297,6 +307,31 @@ export class AmapLiveController {
       this.statusText = `⚠️ 实时定位信号已离线（上次更新 ${elapsedSec}s 前）`;
       this.emitSnapshot();
     }
+  }
+
+  getRerouteCooldownRemainingMs(nowMs = Date.now()): number {
+    const remaining = RECALC_COOLDOWN_MS - (nowMs - this.lastRecalcTriggerMs);
+    return remaining > 0 ? remaining : 0;
+  }
+
+  retryRecalculate(nowMs = Date.now()): boolean {
+    if (
+      this.mode !== "live" ||
+      !this.activeRoute ||
+      this.recalculating ||
+      !this.recalcFailed ||
+      this.arrived ||
+      !this.rawWgs84 ||
+      this.lastFixWallMs === null ||
+      nowMs - this.lastFixWallMs > HEARTBEAT_TIMEOUT_MS ||
+      evaluateGpsHealth(this.online, this.accuracyM, this.weakSignal) !== "normal" ||
+      nowMs - this.lastRecalcTriggerMs < RECALC_COOLDOWN_MS
+    ) {
+      return false;
+    }
+    const gcj = wgs84ToGcj02(this.rawWgs84.lat, this.rawWgs84.lon);
+    void this.triggerRecalculation(gcj, nowMs);
+    return true;
   }
 
   private async triggerRecalculation(originGcj: GcjPoint, nowMs: number): Promise<void> {

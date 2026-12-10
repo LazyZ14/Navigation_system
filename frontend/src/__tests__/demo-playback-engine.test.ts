@@ -88,4 +88,27 @@ describe("DemoPlaybackEngine (deterministic synthetic Demo stepper)", () => {
     expect(restarted.distanceAlongM).toBeCloseTo(50, 1);
     expect(restarted.currentStepIndex).toBe(0);
   });
+
+  it("clamps negative/oversized distances and snaps to totalLengthM when restoring arrived=true", () => {
+    const route = buildSyntheticTwoStepRoute();
+    const engine = new DemoPlaybackEngine(route, { speedMps: 20 });
+
+    const neg = engine.restore(-50, false);
+    expect(neg.distanceAlongM).toBe(0);
+    expect(neg.status).toBe("paused");
+    expect(neg.arrived).toBe(false);
+
+    const pastEnd = engine.restore(route.totalDistanceM + 500, false);
+    expect(pastEnd.distanceAlongM).toBeCloseTo(route.totalDistanceM, 6);
+    expect(pastEnd.remainingDistanceM).toBe(0);
+    expect(pastEnd.status).toBe("arrived");
+    expect(pastEnd.arrived).toBe(true);
+
+    // Restoring an arrived session whose saved demo_distance_m slightly trailed totalLengthM
+    const arrivedEarly = engine.restore(120, true);
+    expect(arrivedEarly.status).toBe("arrived");
+    expect(arrivedEarly.arrived).toBe(true);
+    expect(arrivedEarly.distanceAlongM).toBeCloseTo(route.totalDistanceM, 6);
+    expect(arrivedEarly.remainingDistanceM).toBe(0);
+  });
 });

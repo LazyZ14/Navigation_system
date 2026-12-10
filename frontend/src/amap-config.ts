@@ -32,34 +32,43 @@ declare global {
   }
 }
 
+export class AmapSdkLoadError extends Error {
+  constructor(message: string, public readonly retryable: boolean) {
+    super(message);
+    this.name = "AmapSdkLoadError";
+  }
+}
+
+let pendingSdk: Promise<any> | null = null;
+
 /**
  * 动态加载高德 JS API v2.0 及核心导航与定位插件
  */
-export function loadAmapSdk(): Promise<any> {
-  return new Promise((resolve, reject) => {
-    if (window.AMap) {
-      resolve(window.AMap);
-      return;
-    }
-
-    const { key, securityKey } = getAmapCredentials();
-
-    if (!key || !securityKey) {
-      reject(
-        new Error(
-          "未检测到高德 Key 或安全密钥。请在右上角「Key 配置」中设置，或在 frontend/.env.local 中配置",
-        ),
-      );
-      return;
-    }
-
-    // 高德 2.0 强制安全密钥必须在引入前设置
-    window._AMapSecurityConfig = {
-      securityJsCode: securityKey,
-    };
-
+export function loadAmapSdk(
+  credentialsOverride?: { key: string; securityKey: string },
+): Promise<any> {
+  if (window.AMap) return Promise.resolve(window.AMap);
+  if (pendingSdk) return pendingSdk;
+  const { key, securityKey } = credentialsOverride ?? getAmapCredentials();
+  if (!key || !securityKey) {
+    return Promise.reject(
+      new AmapSdkLoadError("未检测到高德 Key 或安全密钥，请通过 Key 配置或 frontend/.env.local 设置", false),
+    );
+  }
+  window._AMapSecurityConfig = { securityJsCode: securityKey };
+  pendingSdk = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.type = "text/javascript";
+    const cleanupHandlers = () => {
+      clearTimeout(timer);
+      script.onload = null;
+      script.onerror = null;
+    };
+    const fail = (message: string, retryable: boolean) => {
+      cleanupHandlers();
+      script.remove();
+      reject(new AmapSdkLoadError(message, retryable));
+    };
+    const timer = setTimeout(() => fail("高德地图 SDK 加载超时", true), 15000);
     const plugins = [
       "AMap.Geolocation",
       "AMap.Driving",
@@ -69,21 +78,20 @@ export function loadAmapSdk(): Promise<any> {
       "AMap.PlaceSearch",
       "AMap.AutoComplete",
     ].join(",");
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${key}&plugin=${plugins}`;
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(key)}&plugin=${plugins}`;
     script.async = true;
-
     script.onload = () => {
-      if (window.AMap) {
-        resolve(window.AMap);
-      } else {
-        reject(new Error("高德地图 SDK 加载异常，window.AMap 不存在"));
+      if (!window.AMap) {
+        fail("高德 SDK 不可用，请检查 Key 权限配置", false);
+        return;
       }
+      cleanupHandlers();
+      resolve(window.AMap);
     };
-
-    script.onerror = (e) => {
-      reject(new Error("加载高德地图 JS API 失败，请检查网络或 Key 权限配置"));
-    };
-
+    script.onerror = () => fail("加载高德地图 JS API 失败，请检查网络或 Key 权限配置", true);
     document.head.appendChild(script);
+  }).finally(() => {
+    pendingSdk = null;
   });
+  return pendingSdk;
 }

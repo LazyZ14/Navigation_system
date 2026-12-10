@@ -1192,3 +1192,10 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   border-radius: 4px;
   padding: 2px 4px;
 }
+
+/* Phase 4: independent startup, session transport and route recovery status. */
+.map-skeleton { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #e8edf1; color: #334155; z-index: 2; pointer-events: none; }
+.recovery-banner { position: absolute; left: 12px; right: 12px; bottom: 80px; z-index: 80; display: flex; gap: 12px; align-items: center; padding: 12px; background: #fff; color: #334155; border: 1px solid #94a3b8; border-radius: 8px; }
+.recovery-banner button { flex-shrink: 0; padding: 8px 12px; min-height: 44px; cursor: pointer; }
+.map-fault { bottom: 152px; }
+.reroute-status { bottom: 224px; }

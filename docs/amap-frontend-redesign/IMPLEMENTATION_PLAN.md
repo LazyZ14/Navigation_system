@@ -129,11 +129,12 @@
 
 ---
 
-### Phase 4 — Authoritative Navigation Sessions & Recovery Hardening (PR #5, depends on Phase 1B + ADR-001/002 Open Questions)
+### Phase 4 — Authoritative Navigation Sessions & Recovery Hardening (implemented on `feature/amap-frontend-phase4`)
 
 - Implement decoupled `backend/app/navigation/` session service (strictly isolated from `/api/gps/*`, WGS-84 only per ADR-002) with `POST/GET/PUT/PATCH/end` endpoints and optimistic `revision` checks.
 - Wire startup map skeleton + session discovery/restore on browser refresh (UI-52/53), transport reconnect snapshot resync (UI-51), Amap SDK init retry hardening (UI-54), and visible reroute status/retry indicator (UI-47).
 - Validate reload races, multi-tab conflicts, stale session expiration, and backend outage recovery.
+- SQLite persistence, 60-minute browser-heartbeat TTL, full WGS-84 route restoration, paused Demo recovery, and optimistic multi-tab writes are detailed in [Phase 4 design](../superpowers/specs/2026-12-09-navigation-session-design.md).
 
 ---
 

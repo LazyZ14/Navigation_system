@@ -1,6 +1,6 @@
 # Navigation State and Interface Contracts (Phase 0 Baseline)
 
-**Status:** Phase 0 architecture contract draft aligned with [ADR-001](adr/ADR-001-navigation-session.md)–[ADR-004](adr/ADR-004-frontend-state-boundaries.md). Approved UX behavior lives in [`UX_REQUIREMENTS.md`](UX_REQUIREMENTS.md). **No proposed endpoints or refactored modules below are implemented on `main` yet.**
+**Status:** Phase 0 architecture contract draft aligned with [ADR-001](adr/ADR-001-navigation-session.md)–[ADR-004](adr/ADR-004-frontend-state-boundaries.md). Approved UX behavior lives in [`UX_REQUIREMENTS.md`](UX_REQUIREMENTS.md). Historical Phase 0 proposals below are superseded for Phase 3/4 by the current implementation and [Phase 4 design](../superpowers/specs/2026-12-09-navigation-session-design.md).
 
 ## A. State Separation
 
@@ -49,7 +49,7 @@ Single full-width map only with deterministic synthetic position stepping (`demo
 Arrival is a navigation-engine event (`navigating -> arrived_nearby`), independent of Vision lock. Display arrival notice while keeping navigation and video running. Explicit End opens a second confirmation dialog; Cancel/Escape is non-destructive; Confirm stops navigation/OCR, clears bbox, closes video, resets `ocrControl -> auto` and next-session `perspective -> 3d`, and returns to single-map expanded search.
 
 ### Browser reload (UI-52, UI-53, ADR-001)
-Render startup map skeleton + recovery status → query `GET /api/navigation/sessions/active` → if valid non-expired session exists, transition once to `live_split` (live) or `single_map` (Demo) and reattach streams asynchronously; if none, show idle search; if backend unreachable, stay in recovery fault state with retry instead of falsely claiming `idle`. **Requires Phase 4 backend session service (not implemented on `main`).**
+Render startup map skeleton + recovery status → query `GET /api/navigation/sessions/active` → if valid non-expired session exists, transition once to `live_split` (live) or `single_map` (Demo) and reattach streams asynchronously; if none, show idle search; if backend unreachable, stay in recovery fault state with retry instead of falsely claiming `idle`. **Implemented on `feature/amap-frontend-phase4` using SQLite.**
 
 ## C. Existing vs. Proposed API / Event Contracts
 
@@ -61,7 +61,7 @@ Render startup map skeleton + recovery status → query `GET /api/navigation/ses
 - `backend/app/api/voice.py` — Optional Tencent ASR transcription router.
 - `backend/app/vision/stream_runner.py` — Standalone CLI targeted-POI Vision runner (V4L2/RTSP/file, JSONL stdout; **not** a browser HTTP/WS service).
 
-### Proposed Future Endpoints (Phase 3 & Phase 4 — Not Yet Implemented)
+### Phase 3 & Phase 4 Endpoint Contracts
 All new backend endpoints live in dedicated routers (`backend/app/navigation/`, `backend/app/vision/`) and **never** alter `/api/gps/*` or `/ws/gps/live`.
 
 ```text
@@ -217,7 +217,9 @@ Fixed video HUD panels (UI-18: top-left maneuver, bottom-left destination/remain
 6. Voice default OFF only on first use; a prior explicit choice overrides it on later loads (UI-41/42).
 7. Video fullscreen is presentation state, not a new camera capture or navigation session (UI-39).
 
-## F. Open Engineering Questions (Consolidated from ADR-001–ADR-004)
+## F. Historical Engineering Questions (Consolidated from ADR-001–ADR-004)
+
+Phase 4 decisions: local SQLite survives browser/backend restarts; full WGS-84 routes are persisted; TTL is 3600 seconds without browser sync; multiple tabs use optimistic revisions; Demo resumes paused at its last synced distance. GET active returns 204 when absent and a typed session snapshot when present. See the current [design](../superpowers/specs/2026-12-09-navigation-session-design.md) for the implemented policy.
 
 1. **Session restart durability (ADR-001):** Survive browser reload only (single-worker memory) vs. survive backend process restart (local SQLite/JSON excluded from Git)?
 2. **Stale session TTL & multi-tab policy (ADR-001):** Exact inactivity expiry window and read-only vs. take-control lease for multiple tabs.
