@@ -254,3 +254,12 @@ describe('authoritative session repository', () => {
     await expect(missingRepo.discover()).rejects.toMatchObject({ name: 'SessionRequestError', status: 404 });
   });
 });
+
+it('calls native-compatible fetch without binding the repository as its receiver', async () => {
+  const fetcher = async function(this: unknown) {
+    expect(this).toBeUndefined();
+    return new Response(JSON.stringify(record()));
+  };
+  const repo = new NavigationSessionRepository(fetcher as typeof fetch);
+  expect((await repo.discover())?.session_id).toBe('s1');
+});

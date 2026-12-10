@@ -138,11 +138,12 @@
 
 ---
 
-### Phase 5 — Visual Skin & End-to-End Acceptance (PR #6)
+### Phase 5 — Visual Skin & End-to-End Acceptance (`feature/amap-frontend-phase5`)
 
 - Apply user-approved visual design/CSS tokens (colors, typography, exact drawer width, motion) after behavior is fully tested.
 - Accessibility audit (keyboard navigation, End-confirm focus trap, touch targets, non-color-only status indicators).
 - Full end-to-end acceptance matrix verification with synthetic data and safe environment settings.
+- Current implementation and remaining real-environment sign-off are recorded in the [Phase 5 acceptance report](../superpowers/reports/2026-12-10-phase5-acceptance.md); the user approved preserving the light navigation card and dark video area.
 
 ---
 
