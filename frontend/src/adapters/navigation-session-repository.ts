@@ -174,7 +174,8 @@ export class NavigationSessionRepository {
     }
     const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
     try {
-      const response = await this.fetcher(`/api/navigation/sessions${path}`, {
+      const fetcher = this.fetcher;
+      const response = await fetcher(`/api/navigation/sessions${path}`, {
         method,
         cache: 'no-store',
         ...(controller ? { signal: controller.signal } : {}),

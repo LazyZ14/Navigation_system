@@ -32,3 +32,24 @@ GPS 测试使用合成坐标和测试令牌；高德控制器测试覆盖正常�
 6. 已有正常路线推进、无可达路线、低精度/路外噪点和偏航冷却场景由 Vitest 覆盖；在线高德权限、iPhone 与 Ubuntu 摄像头仍需真实环境人工验收。
 
 API 模型与合成请求示例见 `/docs` 中的 navigation 组。会话恢复只查询 SQLite，绝不调用付费云 API。标准库 SQLite 使用每次操作独立连接和写事务，不需要安装数据库服务。不可将真实导航会话数据库提交 Git。
+
+## 第五阶段浏览器验收
+
+环境：Node.js ≥22.12、本机 Chrome/Chromium、现有 `backend/.venv`；前端依赖通过锁文件安装。`puppeteer-core` 仅作为开发依赖，不下载浏览器。默认检测 macOS Chrome 或 Linux Chrome/Chromium，也可用 `CHROME_BIN` 指定可执行文件。
+
+```bash
+npm --prefix frontend run test:e2e
+# 可选：保存合成环境截图
+npm --prefix frontend run test:e2e -- --screenshots
+# 定向复现，例如结束失败或横屏实车流程
+npm --prefix frontend run test:e2e -- --case=Failed
+npm --prefix frontend run test:e2e -- --case=Live
+```
+
+`--case` 按用例名称子串匹配；未匹配任何用例会以非零状态退出，避免把空跑当成通过。
+
+脚本自动启动随机本机端口的 Vite 与 FastAPI，使用临时 SQLite、合成 GPS 令牌/坐标和独立浏览器上下文；结束时关闭自身进程并清理临时数据库。仅替换外部高德 SDK，业务代码不包含验收入口或模拟模式后门。非本机页面请求被阻断，地图 Key 使用合成占位值；不会读取真实定位、下载模型或调用地图云服务。
+
+本地日志和可选截图位于已忽略的 `.superpowers/phase5/browser/`。截图中的底图明确标注为合成示意，不代表真实高德效果。手机竖屏检查 390×844；短横屏实车检查 844×390 与 780×360。低高度屏幕允许整张抽屉滚动，常规视口仍固定头尾并独立滚动中间内容。
+
+详见 [第五阶段验收报告](docs/superpowers/reports/2026-12-10-phase5-acceptance.md)。真实 iPhone、Ubuntu 摄像头/视频帧、线上高德权限与算路、VoiceOver/TalkBack 仍需单独人工签收。

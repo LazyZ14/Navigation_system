@@ -55,17 +55,17 @@
 
               <!-- 双模式切换栏：实车实时导航 vs 手动演示 Demo（UI-04, UI-44 导航中锁定） -->
               <div class="mode-switch-bar" role="tablist" aria-label="导航工作模式">
-                <button id="btn-mode-live" class="mode-btn" type="button" role="tab" aria-selected="false" data-mode="live">
+                <button id="btn-mode-live" class="mode-btn" type="button" role="tab" aria-controls="mode-panel" aria-selected="false" data-mode="live">
                   📡 实车实时导航
                 </button>
-                <button id="btn-mode-demo" class="mode-btn active" type="button" role="tab" aria-selected="true" data-mode="demo">
+                <button id="btn-mode-demo" class="mode-btn active" type="button" role="tab" aria-controls="mode-panel" aria-selected="true" data-mode="demo">
                   🧪 手动演示 Demo
                 </button>
               </div>
             </header>
 
             <!-- 独立垂直滚动中间区域（UI-59） -->
-            <div class="panel-body">
+            <div id="mode-panel" class="panel-body" role="tabpanel" aria-labelledby="btn-mode-demo">
               <!-- ==================== 导航前：搜索与路线预览视图 ==================== -->
               <div id="panel-pre-nav">
                 <!-- 运行状态 -->
@@ -138,11 +138,12 @@
                   <div id="text-input-wrap" class="search-bar-wrap" style="margin-top: 8px;">
                     <input
                       id="input-poi-keyword"
+                      aria-label="目的地关键词"
                       class="search-input"
                       type="text"
                       placeholder="输入目的地或模糊需求（如：咖啡馆 / 珠海大剧院）"
                     />
-                    <button id="btn-text-search" class="btn-icon" type="button" title="搜索目的地">
+                    <button id="btn-text-search" aria-label="搜索目的地" class="btn-icon" type="button" title="搜索目的地">
                       🔍
                     </button>
                   </div>
@@ -244,7 +245,7 @@
                   </div>
                   <div class="search-bar-wrap" style="margin-top: 8px;">
                     <input
-                      id="input-staged-keyword"
+                      id="input-staged-keyword" aria-label="新目的地关键词"
                       class="search-input"
                       type="text"
                       placeholder="输入新的目的地..."
@@ -268,7 +269,7 @@
               <!-- 导航前：开始导航（UI-05, UI-49） -->
               <div id="footer-pre-nav">
                 <div id="start-nav-reason" class="start-gate-reason"></div>
-                <button id="btn-start-navigation" class="btn btn-primary" type="button" disabled>
+                <button id="btn-start-navigation" aria-describedby="start-nav-reason" class="btn btn-primary" type="button" disabled>
                   开始导航
                 </button>
               </div>
@@ -311,6 +312,7 @@
                 class="map-ctrl-btn"
                 type="button"
                 aria-expanded="false"
+                aria-controls="map-more-menu"
                 title="更多地图控制"
               >
                 ⋯ 更多
@@ -336,6 +338,7 @@
           class="split-divider"
           role="separator"
           aria-orientation="vertical"
+          aria-controls="map-pane vision-pane"
           aria-label="调整地图与视频分屏比例"
           aria-valuemin="25"
           aria-valuemax="70"
@@ -429,12 +432,13 @@
       </div>
 
       <!-- 结束导航二次确认弹窗（UI-31：取消或 Escape 无副作用返回） -->
-      <div id="end-confirm-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="end-confirm-title">
+      <div id="end-confirm-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-hidden="true" tabindex="-1" aria-labelledby="end-confirm-title" aria-describedby="end-confirm-description end-confirm-error">
         <div class="modal-content">
           <h3 id="end-confirm-title" style="margin-top: 0; font-size: 16px;">确认结束当前导航？</h3>
-          <p style="font-size: 13px; color: #475569; margin: 8px 0 16px;">
+          <p id="end-confirm-description" style="font-size: 13px; color: #475569; margin: 8px 0 16px;">
             结束后将停止当前导航并清空路线，返回目的地搜索界面。
           </p>
+          <p id="end-confirm-error" class="dialog-error" role="alert" hidden></p>
           <div style="display: flex; gap: 8px; justify-content: flex-end;">
             <button id="btn-cancel-end" class="btn btn-secondary" type="button" style="width: auto;">
               继续导航
@@ -447,7 +451,7 @@
       </div>
 
       <!-- Key 配置模态弹窗 -->
-      <div id="key-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="key-modal-title">
+      <div id="key-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-hidden="true" tabindex="-1" aria-labelledby="key-modal-title">
         <div class="modal-content">
           <h3 id="key-modal-title" style="margin-top: 0; font-size: 16px;">地图 API Key 与安全密钥配置</h3>
           <p style="font-size: 12px; color: #64748b;">

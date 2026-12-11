@@ -1,9 +1,9 @@
 # Amap Web Frontend Redesign — Planning Index
 
-- **Status:** Approved UX baseline (UI-01–UI-59) + Phase 0 architecture contracts complete; docs-only planning PR candidate (no production code implemented yet)
+- **Status:** UI-01–UI-59 approved; Phases 1–4 implemented and merged. Phase 5 visual/accessibility/acceptance work is on `feature/amap-frontend-phase5`.
 - **Target repository:** `LazyZ14/Navigation_system`
 - **Target documentation branch:** `docs/amap-frontend-redesign-plan`
-- **Implementation branch (proposed):** `feature/amap-frontend-redesign`
+- **Current implementation branch:** `feature/amap-frontend-phase5`
 
 ## Scope
 
@@ -24,13 +24,13 @@ Keep the existing **Amap JS API v2 Web frontend**. Do not revive Qt/QML, MapLibr
 
 ## Decision Status
 
-- **Approved UX facts:** UI-01–UI-59 (as recorded in `UX_REQUIREMENTS.md`). This pack is a planning baseline, **not an implemented feature**.
-- **Phase 0 architecture proposals:** ADR-001 through ADR-004 are **proposed engineering contracts** ready for docs-PR review before Phase 1A implementation begins. None of the proposed backend session endpoints, video streaming endpoints, or refactored frontend state modules exist on `main` yet.
-- **Explicitly unapproved / TBD:** UI-60 (POI search list/map marker linkage); exact CSS, colors, typography, animations, and unapproved pixel dimensions (e.g., 320px); exact GPS quality thresholds, OCR distance thresholds/hysteresis, session TTL, and backend-restart persistence policy.
+- **Approved UX facts:** UI-01–UI-59 (as recorded in `UX_REQUIREMENTS.md`). This pack preserves the original planning baseline; current implementation evidence is in the phase-specific reports.
+- **Phase 0 architecture proposals:** ADR-001 through ADR-004 are **proposed engineering contracts** ready for docs-PR review before Phase 1A implementation begins. Phases 1–4 subsequently implemented the state modules, video/Vision services and SQLite navigation sessions on `main`.
+- **Still unapproved:** UI-60 (POI search list/map marker linkage). Phase 5 preserves the user-approved light card/dark video direction and existing 340px nominal drawer. Current thresholds/session policy live in implementation/configuration and phase-specific design documents.
 
 ## Repo Guardrails
 
-Honor root `AGENTS.md`, `ARCHITECTURE.md`, `DEVELOPMENT.md`, `DATA_POLICY.md`, and existing tests. Keep this docs branch strictly scoped to `docs/amap-frontend-redesign/`; do not touch other worktrees. Documentation must never contain real GPS recordings, API keys, device tokens, or user traces. The current backend is a device-agnostic GPS bus plus optional voice transcription (`backend/app/api/voice.py`) and a standalone Vision CLI (`backend/app/vision/stream_runner.py`); it is **not** yet a persistent navigation session or browser video streaming backend.
+Honor root `AGENTS.md`, `ARCHITECTURE.md`, `DEVELOPMENT.md`, `DATA_POLICY.md`, and existing tests. Keep this docs branch strictly scoped to `docs/amap-frontend-redesign/`; do not touch other worktrees. Documentation must never contain real GPS recordings, API keys, device tokens, or user traces. The backend now includes the independent GPS bus, optional voice, Vision gateway and SQLite navigation sessions. The original docs-only branch constraints above are historical, not instructions to undo those implementations.
 
 ## Suggested Execution
 
@@ -38,3 +38,9 @@ Honor root `AGENTS.md`, `ARCHITECTURE.md`, `DEVELOPMENT.md`, `DATA_POLICY.md`, a
 2. After PR approval, begin **Phase 1A** (pure state machine & module decoupling, zero visual redesign) in a separate small PR using TDD.
 3. Follow with **Phase 1B** (single-map UI interaction refactor and Demo playback bar), then Phase 2 (responsive split + 3D vehicle camera), Phase 3 (camera/Vision streaming), Phase 4 (authoritative backend session recovery), and Phase 5 (visual skin + E2E acceptance).
 4. Do not push or open PRs without explicit user approval.
+
+## Phase 5 implementation
+
+- [Design](../superpowers/specs/2026-12-10-amap-phase5-design.md)
+- [Implementation plan](../superpowers/plans/2026-12-10-amap-phase5.md)
+- [Acceptance matrix and limits](../superpowers/reports/2026-12-10-phase5-acceptance.md)

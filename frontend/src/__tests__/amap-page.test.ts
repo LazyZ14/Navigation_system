@@ -20,6 +20,18 @@ class Element {
   className = "";
   src = "";
   inert = false;
+  tabIndex = 0;
+  isConnected = true;
+  focus() { (document as any).activeElement = this; }
+  getClientRects() { return this.style.display === "none" ? [] : [{}]; }
+  hasAttribute(name: string) { return name === "disabled" ? this.disabled : name in this.attributes; }
+  closest() { return null; }
+  querySelectorAll() {
+    if (this === elements.get("#end-confirm-modal")) return [el("#btn-cancel-end"), el("#btn-confirm-end")];
+    if (this === elements.get("#key-modal")) return [el("#input-amap-key"), el("#input-amap-security"), el("#btn-close-modal"), el("#btn-save-key")];
+    return [];
+  }
+  contains(target: Element) { return target === this || this.querySelectorAll().includes(target); }
   attributes: Record<string, string> = {};
   onerror: ((e: any) => void) | null = null;
   onload: ((e: any) => void) | null = null;
@@ -135,7 +147,7 @@ beforeEach(() => {
   savedSession = null; navigationFailure = false; createFailure = false; endFailure = false; lostCreateResponse = false; lostEndResponse = false;
   elements = new Map();
   windowListeners = {};
-  vi.stubGlobal("document", { querySelector: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return el(id); }, createElement: () => new Element() });
+  vi.stubGlobal("document", { activeElement: null, addEventListener() {}, removeEventListener() {}, querySelector: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return el(id); }, createElement: () => new Element() });
   vi.stubGlobal("window", { location: { search: "", protocol: "http:", host: "localhost", href: "http://localhost/amap.html" }, localStorage: { getItem: () => null, setItem() {} }, history: { replaceState() {} }, addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); } });
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ active: false }) })));
   vi.stubGlobal("WebSocket", class { constructor(public url = "") { sdk.sockets.push(this); } close() {} });
@@ -1136,4 +1148,23 @@ it('preserves arrived live navigation across reload without restarting off-route
   await flush();
   expect(el('#active-arrival-notice').style.display).toBe('block');
   expect(sdk.searches).toHaveLength(searchesBefore);
+});
+
+it('keeps a ready Demo preview when End selects the already-active mode tab', async () => {
+  await boot(); preview();
+  el('#btn-mode-demo').listeners.keydown[0]({key: 'End', preventDefault() {}});
+  el('#btn-start-navigation').click(); await flush();
+  expect(savedSession).not.toBeNull();
+});
+
+it('focuses the voice control when reopening a voice-mode drawer', async () => {
+  await boot(); el('#btn-input-mode-voice').click();
+  el('#btn-drawer-collapse').click(); el('#btn-drawer-reopen').click();
+  expect(document.activeElement).toBe(el('#btn-voice-search'));
+});
+
+it('focuses the new destination field when reopening a staged-change drawer', async () => {
+  await boot(); await start(); el('#btn-change-destination').click();
+  el('#btn-drawer-collapse').click(); el('#btn-drawer-reopen').click();
+  expect(document.activeElement).toBe(el('#input-staged-keyword'));
 });

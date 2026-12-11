@@ -1,3 +1,4 @@
+import { ModalFocusController } from "./adapters/dialog-focus";
 import "./amap-style.css";
 import { getAmapCredentials, loadAmapSdk, saveAmapCredentials } from "./amap-config";
 import { analyzeUserIntent } from "./intent-parser";
@@ -508,6 +509,8 @@ function bootstrapAmapPage(): void {
     }),
   );
 
+  const modalFocus = new ModalFocusController(workspaceShellEl);
+  let lastDrawerState = store.getState().layout.drawer;
   let lastRenderedViewMode = store.getState().layout.viewMode;
   let lastRenderedSplitRatio = store.getState().layout.splitRatio;
   let lastAppliedCssSplitRatio = -1;
@@ -713,6 +716,7 @@ function bootstrapAmapPage(): void {
     const drawerVm = deriveDrawerViewModel(state);
     const turnBar = deriveTopTurnBarModel(state);
     const demoBar = deriveDemoPlaybackBarModel(state);
+    workspaceShellEl.classList.toggle("navigation-active", isNavigationActive(state));
 
     // 1. 抽屉展开/收起（UI-10, UI-12, UI-56）
     controlPanelEl.classList.toggle("collapsed", drawerVm.isCollapsed);
@@ -725,6 +729,9 @@ function bootstrapAmapPage(): void {
     btnModeDemo.classList.toggle("active", state.appMode === "demo");
     btnModeLive.setAttribute("aria-selected", String(state.appMode === "live"));
     btnModeDemo.setAttribute("aria-selected", String(state.appMode === "demo"));
+    btnModeLive.tabIndex = state.appMode === "live" ? 0 : -1;
+    btnModeDemo.tabIndex = state.appMode === "demo" ? 0 : -1;
+    document.querySelector("#mode-panel")?.setAttribute("aria-labelledby", state.appMode === "live" ? "btn-mode-live" : "btn-mode-demo");
     btnModeLive.disabled = drawerVm.modeSwitchDisabled;
     btnModeDemo.disabled = drawerVm.modeSwitchDisabled;
 
@@ -808,6 +815,10 @@ function bootstrapAmapPage(): void {
 
     // 10. 结束导航二次确认弹窗（UI-31）
     endConfirmModal.style.display = state.layout.endConfirmOpen ? "flex" : "none";
+    endConfirmModal.setAttribute("aria-busy", String(state.layout.endConfirmOpen && sessionBusy));
+    const endError = document.querySelector<HTMLParagraphElement>("#end-confirm-error")!;
+    endError.hidden = sessionReady || !state.layout.endConfirmOpen;
+    endError.textContent = endError.hidden ? "" : "连接异常，尚未确认结束。可选择继续导航，待服务恢复后重试。";
 
     // 11. 响应式分屏外壳与视频全屏（UI-08, UI-13, UI-37, UI-39）
     const isSplit = state.layout.viewMode === "live_split";
@@ -928,6 +939,20 @@ function bootstrapAmapPage(): void {
     }
 
     renderVisionBbox(state);
+    const keyOpen = keyModal.style.display === "flex";
+    endConfirmModal.setAttribute("aria-hidden", String(!state.layout.endConfirmOpen));
+    keyModal.setAttribute("aria-hidden", String(!keyOpen));
+    const activeDialog = state.layout.endConfirmOpen ? endConfirmModal : keyOpen ? keyModal : null;
+    const drawerTarget = state.stagedChange.active ? inputStagedKeyword : isNavigationActive(state) ? btnChangeDestination : state.search.inputMode === "voice" ? btnVoiceSearch : inputPoiKeyword;
+    const drawerFocus = drawerTarget.disabled ? btnDrawerCollapse : drawerTarget;
+    const returnFocus = state.layout.drawer === "collapsed" ? btnDrawerReopen : drawerFocus;
+    modalFocus.sync(activeDialog, state.layout.endConfirmOpen ? btnCancelEnd : inputAmapKey, returnFocus);
+    if (!activeDialog && state.layout.drawer !== lastDrawerState) {
+      if (state.layout.drawer === "collapsed") btnDrawerReopen.focus();
+      else drawerFocus.focus();
+    }
+    lastDrawerState = state.layout.drawer;
+
   }
 
   let spokenInstructionKey: string | null = null;
@@ -1063,10 +1088,14 @@ function bootstrapAmapPage(): void {
     if (destLngLat) mapAdapter.setDestinationMarker(destLngLat, destName);
   }
 
-  function ensureIdleLiveStreamStarted(): void {
+  function ensureIdleModeReady(): void {
     const state = store.getState();
-    if (disposed || !sessionReady || state.activeSession || state.appMode !== "live") return;
-    applyModeUI("live");
+    if (disposed || !sessionReady || state.activeSession) return;
+    applyModeUI(state.appMode);
+    if (state.appMode === "demo") {
+      if (mapAdapter.isMounted()) statusEl.textContent = "✅ 手动演示模式就绪，请选点或搜索目的地预览路线";
+      return;
+    }
     if (!liveStreamClient.isRunning()) {
       liveController.setMode("live");
       liveStreamClient.start();
@@ -1226,7 +1255,7 @@ function bootstrapAmapPage(): void {
         sessionReady = true;
         if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = null; }
         if (!record && !store.getState().activeSession) {
-          ensureIdleLiveStreamStarted();
+          ensureIdleModeReady();
         }
         store.dispatch({ type: "BACKEND_CONNECTION_CHANGED", connected: true });
         pendingCreateKey = null;
@@ -1657,7 +1686,7 @@ function bootstrapAmapPage(): void {
 
   function switchAppMode(mode: AmapAppMode): void {
     const prevState = store.getState();
-    if (!sessionReady || sessionBusy || !canSwitchAppMode(prevState)) return;
+    if (mode === prevState.appMode || !sessionReady || sessionBusy || !canSwitchAppMode(prevState)) return;
     if (prevState.appMode === "live" && mode !== "live" && prevState.camera.state !== "off") {
       void cameraPort.release();
     }
@@ -1894,9 +1923,11 @@ function bootstrapAmapPage(): void {
     inputAmapKey.value = key;
     inputAmapSecurity.value = securityKey;
     keyModal.style.display = "flex";
+    renderFromState(store.getState());
   });
   btnCloseModal.addEventListener("click", () => {
     keyModal.style.display = "none";
+    renderFromState(store.getState());
   });
   btnSaveKey.addEventListener("click", () => {
     saveAmapCredentials(inputAmapKey.value, inputAmapSecurity.value);
@@ -1968,6 +1999,20 @@ function bootstrapAmapPage(): void {
       switchAppMode("demo");
     }
   });
+
+  for (const tab of [btnModeLive, btnModeDemo]) {
+    tab.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (!sessionReady || sessionBusy || !canSwitchAppMode(store.getState())) return;
+      let next: typeof tab;
+      if (event.key === "Home") next = btnModeLive;
+      else if (event.key === "End") next = btnModeDemo;
+      else if (event.key === "ArrowLeft" || event.key === "ArrowRight") next = tab === btnModeLive ? btnModeDemo : btnModeLive;
+      else return;
+      event.preventDefault();
+      switchAppMode(next === btnModeLive ? "live" : "demo");
+      next.focus();
+    });
+  }
 
   // 输入模式切换（文字 / 语音，UI-06）
   btnInputModeText.addEventListener("click", () => {
@@ -2182,6 +2227,13 @@ function bootstrapAmapPage(): void {
     }
     if (e.key === "Escape" && keyModal.style.display === "flex") {
       keyModal.style.display = "none";
+      renderFromState(store.getState());
+      return;
+    }
+    if (e.key === "Escape" && mapMoreMenuOpen) {
+      mapMoreMenuOpen = false;
+      renderFromState(store.getState());
+      btnMapMore.focus();
     }
   });
   btnConfirmEnd.addEventListener("click", async () => {
@@ -2362,6 +2414,7 @@ function bootstrapAmapPage(): void {
   function disposePage(): void {
     if (disposed) return;
     disposed = true;
+    modalFocus.dispose();
     clearInterval(progressTimer);
     if (recoveryTimer) { clearTimeout(recoveryTimer); recoveryTimer = null; }
     if (mapRetryTimer) { clearTimeout(mapRetryTimer); mapRetryTimer = null; }
@@ -2629,7 +2682,7 @@ function bootstrapAmapPage(): void {
           mapAdapter.setFitView();
         }
       } else if (sessionReady) {
-        ensureIdleLiveStreamStarted();
+        ensureIdleModeReady();
       }
       mapInitAttempt = 0;
       mapFaultEl.style.display = "none";

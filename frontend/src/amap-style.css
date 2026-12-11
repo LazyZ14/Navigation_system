@@ -1,6 +1,24 @@
 :root {
   /* UI-58: CSS-variable driven fixed drawer width (not frozen to 320px); guarded on narrow viewports */
   --drawer-width: 340px;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafc;
+  --color-surface-soft: #f1f5f9;
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+  --color-text: #0f172a;
+  --color-body: #334155;
+  --color-secondary: #475569;
+  --color-muted: #64748b;
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-primary-tint: #eff6ff;
+  --color-success: #047857;
+  --color-danger: #b91c1c;
+  --color-warning: #b45309;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --font-small: 13px;
 }
 
 html, body, #app, #workspace-shell, #map-pane, #amap-container {
@@ -32,6 +50,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .map-pane {
+  container: navigation-map / inline-size;
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
@@ -41,9 +60,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 /* 可拖拽分屏分隔条（UI-13, UI-55） */
 .split-divider {
   flex: 0 0 10px;
-  background: #e2e8f0;
-  border-left: 1px solid #cbd5e1;
-  border-right: 1px solid #cbd5e1;
+  background: var(--color-border);
+  border-left: 1px solid var(--color-border-strong);
+  border-right: 1px solid var(--color-border-strong);
   cursor: col-resize;
   touch-action: none;
   display: flex;
@@ -57,14 +76,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .split-divider.dragging,
 .split-divider:focus-visible {
   background: #bfdbfe;
-  outline: none;
 }
 
 .split-divider-grip {
   width: 4px;
   height: 36px;
   border-radius: 999px;
-  background: #64748b;
+  background: var(--color-muted);
 }
 
 /* 右侧实景视频槽位（UI-09, UI-15~18, UI-25~28, UI-37, UI-39, UI-40） */
@@ -73,8 +91,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
-  background: #0f172a;
-  color: #f8fafc;
+  background: var(--color-text);
+  color: var(--color-surface-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -116,11 +134,11 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 
 .vision-tool-btn {
   background: rgba(30, 41, 59, 0.85);
-  color: #f8fafc;
+  color: var(--color-surface-muted);
   border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
   cursor: pointer;
   backdrop-filter: blur(8px);
@@ -144,7 +162,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #0f172a;
+  background: var(--color-text);
 }
 
 .vision-video-img {
@@ -176,7 +194,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   bottom: calc(100% + 4px);
   background: #22c55e;
   color: #052e16;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 700;
   padding: 2px 8px;
   border-radius: 4px;
@@ -191,7 +209,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   border: 1px solid rgba(148, 163, 184, 0.28);
   border-radius: 10px;
   padding: 8px 12px;
-  color: #f8fafc;
+  color: var(--color-surface-muted);
   backdrop-filter: blur(8px);
   pointer-events: none;
   box-sizing: border-box;
@@ -217,13 +235,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .video-hud-secondary {
-  font-size: 12px;
-  color: #cbd5e1;
+  font-size: var(--font-small);
+  color: var(--color-border-strong);
   margin-top: 2px;
 }
 
 .video-hud-stale-badge {
-  font-size: 11px;
+  font-size: var(--font-small);
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 999px;
@@ -243,7 +261,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   border: 1px solid rgba(134, 239, 172, 0.6);
   border-radius: 999px;
   padding: 6px 14px;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 700;
   pointer-events: none;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
@@ -253,7 +271,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   display: inline-flex;
   background: rgba(30, 41, 59, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 2px;
   gap: 2px;
   backdrop-filter: blur(8px);
@@ -261,18 +279,18 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 
 .ocr-mode-btn {
   background: transparent;
-  color: #cbd5e1;
+  color: var(--color-border-strong);
   border: none;
   border-radius: 6px;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--font-small);
   font-weight: 700;
   cursor: pointer;
 }
 
 .ocr-mode-btn.active {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--color-primary);
+  color: var(--color-surface);
 }
 
 .status-indicators-bar {
@@ -285,13 +303,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .status-pill {
-  font-size: 11px;
+  font-size: var(--font-small);
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.82);
   border: 1px solid rgba(148, 163, 184, 0.35);
-  color: #e2e8f0;
+  color: var(--color-border);
   backdrop-filter: blur(8px);
 }
 
@@ -323,8 +341,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .vision-placeholder-desc {
-  font-size: 12px;
-  color: #cbd5e1;
+  font-size: var(--font-small);
+  color: var(--color-border-strong);
   line-height: 1.6;
 }
 
@@ -342,11 +360,11 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 
 .map-ctrl-btn {
   background: rgba(255, 255, 255, 0.96);
-  color: #0f172a;
-  border: 1px solid #cbd5e1;
+  color: var(--color-text);
+  border: 1px solid var(--color-border-strong);
   border-radius: 10px;
   padding: 7px 12px;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
@@ -354,13 +372,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .map-ctrl-btn:hover {
-  background: #f8fafc;
+  background: var(--color-surface-muted);
 }
 
 .map-ctrl-btn.active {
-  background: #2563eb;
-  color: #ffffff;
-  border-color: #1d4ed8;
+  background: var(--color-primary);
+  color: var(--color-surface);
+  border-color: var(--color-primary-hover);
 }
 
 .map-more-wrap {
@@ -373,7 +391,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   bottom: calc(100% + 6px);
   min-width: 148px;
   background: rgba(255, 255, 255, 0.98);
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--color-border-strong);
   border-radius: 10px;
   box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
   padding: 6px;
@@ -385,8 +403,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .map-more-item {
   border: none;
   background: transparent;
-  color: #0f172a;
-  font-size: 12px;
+  color: var(--color-text);
+  font-size: var(--font-small);
   font-weight: 600;
   text-align: left;
   padding: 7px 10px;
@@ -395,8 +413,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .map-more-item:hover {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: var(--color-primary-tint);
+  color: var(--color-primary-hover);
 }
 
 #top-nav {
@@ -413,19 +431,19 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   backdrop-filter: blur(8px);
   color: #1e293b;
   padding: 8px 14px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   text-decoration: none;
   font-size: 13px;
   font-weight: 500;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--color-border);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
 .nav-link:hover {
-  background: #f8fafc;
-  border-color: #cbd5e1;
+  background: var(--color-surface-muted);
+  border-color: var(--color-border-strong);
 }
 
 /* 顶部固定转向提示条（UI-48） */
@@ -437,9 +455,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   z-index: 18;
   max-width: min(520px, calc(100% - 160px));
   background: rgba(15, 23, 42, 0.92);
-  color: #f8fafc;
+  color: var(--color-surface-muted);
   padding: 10px 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 10px 24px rgba(15, 23, 42, 0.24);
   backdrop-filter: blur(10px);
   text-align: center;
@@ -457,8 +475,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .top-turn-secondary {
-  font-size: 12px;
-  color: #cbd5e1;
+  font-size: var(--font-small);
+  color: var(--color-border-strong);
   margin-top: 3px;
 }
 
@@ -469,8 +487,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   left: 16px;
   z-index: 20;
   background: rgba(255, 255, 255, 0.96);
-  color: #0f172a;
-  border: 1px solid #cbd5e1;
+  color: var(--color-text);
+  border: 1px solid var(--color-border-strong);
   border-radius: 10px;
   padding: 9px 14px;
   font-size: 13px;
@@ -481,7 +499,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .drawer-reopen-handle:hover {
-  background: #f8fafc;
+  background: var(--color-surface-muted);
 }
 
 /* 左侧固定宽度浮层控制卡（UI-10, UI-12, UI-56~59） */
@@ -496,9 +514,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   flex-direction: column;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--color-border);
   box-sizing: border-box;
   transition: transform 0.22s ease, opacity 0.2s ease;
 }
@@ -512,7 +530,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .panel-header {
   flex: 0 0 auto;
   padding: 14px 16px 10px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid var(--color-surface-soft);
 }
 
 .panel-header-row {
@@ -525,7 +543,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .panel-title {
   font-size: 16px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--color-text);
   margin: 0;
 }
 
@@ -533,9 +551,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   width: 28px;
   height: 28px;
   border-radius: 6px;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  color: #475569;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-secondary);
   cursor: pointer;
   font-size: 13px;
   display: inline-flex;
@@ -544,8 +562,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .btn-collapse:hover {
-  background: #e2e8f0;
-  color: #0f172a;
+  background: var(--color-border);
+  color: var(--color-text);
 }
 
 .panel-body {
@@ -558,7 +576,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .panel-footer {
   flex: 0 0 auto;
   padding: 10px 16px 14px;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--color-border);
   background: rgba(255, 255, 255, 0.98);
   border-radius: 0 0 12px 12px;
 }
@@ -570,8 +588,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .start-gate-reason {
-  font-size: 11px;
-  color: #b45309;
+  font-size: var(--font-small);
+  color: var(--color-warning);
   margin-bottom: 6px;
   min-height: 14px;
 }
@@ -579,7 +597,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .section-box {
   margin-bottom: 14px;
   padding-bottom: 12px;
-  border-bottom: 1px dashed #e2e8f0;
+  border-bottom: 1px dashed var(--color-border);
 }
 
 .section-box:last-child {
@@ -596,16 +614,16 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .section-title {
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
   text-transform: uppercase;
-  color: #64748b;
+  color: var(--color-muted);
   margin-bottom: 8px;
 }
 
 .hint-text {
-  font-size: 12px;
-  color: #64748b;
+  font-size: var(--font-small);
+  color: var(--color-muted);
   margin-bottom: 6px;
   line-height: 1.45;
 }
@@ -613,17 +631,17 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 /* 输入模式切换（文字 / 语音，UI-06） */
 .input-mode-toggle {
   display: inline-flex;
-  background: #f1f5f9;
+  background: var(--color-surface-soft);
   padding: 2px;
   border-radius: 7px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--color-border);
 }
 
 .input-mode-btn {
   border: none;
   background: transparent;
-  color: #475569;
-  font-size: 11px;
+  color: var(--color-secondary);
+  font-size: var(--font-small);
   font-weight: 600;
   padding: 4px 10px;
   border-radius: 5px;
@@ -631,8 +649,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .input-mode-btn.active {
-  background: #ffffff;
-  color: #0f172a;
+  background: var(--color-surface);
+  color: var(--color-text);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
 }
 
@@ -643,12 +661,12 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   gap: 6px;
   width: 100%;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   border: none;
-  transition: all 0.2s ease;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
   margin-bottom: 6px;
   box-sizing: border-box;
 }
@@ -658,42 +676,42 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .btn-primary {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--color-primary);
+  color: var(--color-surface);
 }
 .btn-primary:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-primary-hover);
 }
 
 .btn-secondary {
-  background: #f1f5f9;
-  color: #334155;
-  border: 1px solid #cbd5e1;
+  background: var(--color-surface-soft);
+  color: var(--color-body);
+  border: 1px solid var(--color-border-strong);
 }
 .btn-secondary:hover:not(:disabled) {
-  background: #e2e8f0;
+  background: var(--color-border);
 }
 
 .btn-danger {
-  background: #dc2626;
-  color: #ffffff;
+  background: var(--color-danger);
+  color: var(--color-surface);
 }
 .btn-danger:hover:not(:disabled) {
-  background: #b91c1c;
+  background: #991b1b;
 }
 
 .btn:disabled {
-  background: #cbd5e1;
-  color: #94a3b8;
+  background: var(--color-border-strong);
+  color: var(--color-muted);
   cursor: not-allowed;
   border-color: transparent;
 }
 
 .status-text {
-  font-size: 12px;
-  color: #475569;
+  font-size: var(--font-small);
+  color: var(--color-secondary);
   line-height: 1.5;
-  background: #f8fafc;
+  background: var(--color-surface-muted);
   padding: 8px 10px;
   border-radius: 6px;
   margin: 6px 0;
@@ -702,14 +720,14 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 
 .coord-display {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  color: #0f172a;
+  font-size: var(--font-small);
+  color: var(--color-text);
 }
 
 .route-summary {
-  background: #eff6ff;
+  background: var(--color-primary-tint);
   border: 1px solid #bfdbfe;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 10px;
   margin-top: 8px;
 }
@@ -721,7 +739,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .summary-desc {
-  font-size: 12px;
+  font-size: var(--font-small);
   color: #3b82f6;
   margin-top: 2px;
 }
@@ -734,8 +752,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .btn-link-toggle {
   background: transparent;
   border: none;
-  color: #2563eb;
-  font-size: 12px;
+  color: var(--color-primary);
+  font-size: var(--font-small);
   font-weight: 600;
   padding: 4px 0;
   cursor: pointer;
@@ -749,19 +767,19 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .route-alt-item {
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-control);
   padding: 8px 10px;
   text-align: left;
   cursor: pointer;
-  font-size: 12px;
-  color: #334155;
+  font-size: var(--font-small);
+  color: var(--color-body);
 }
 
 .route-alt-item.selected {
-  border-color: #2563eb;
-  background: #eff6ff;
+  border-color: var(--color-primary);
+  background: var(--color-primary-tint);
   color: #1e3a8a;
   font-weight: 600;
 }
@@ -769,8 +787,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .steps-list {
   max-height: 160px;
   overflow-y: auto;
-  font-size: 12px;
-  color: #334155;
+  font-size: var(--font-small);
+  color: var(--color-body);
   margin: 8px 0 0;
   padding-left: 20px;
 }
@@ -782,7 +800,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .active-dest-name {
   font-size: 16px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--color-text);
   margin-bottom: 6px;
 }
 
@@ -791,9 +809,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   background: #ecfdf5;
   border: 1px solid #a7f3d0;
   color: #065f46;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
 }
 
@@ -808,7 +826,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .setting-label {
   font-size: 13px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--color-text);
 }
 
 .switch {
@@ -828,7 +846,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .slider {
   position: absolute;
   inset: 0;
-  background: #cbd5e1;
+  background: var(--color-border-strong);
   border-radius: 24px;
   cursor: pointer;
   transition: 0.2s;
@@ -841,13 +859,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   height: 18px;
   left: 3px;
   bottom: 3px;
-  background: #ffffff;
+  background: var(--color-surface);
   border-radius: 50%;
   transition: 0.2s;
 }
 
 .switch input:checked + .slider {
-  background: #2563eb;
+  background: var(--color-primary);
 }
 
 .switch input:checked + .slider::before {
@@ -855,11 +873,11 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .status-error-text {
-  color: #ef4444;
+  color: var(--color-danger);
 }
 
 .switch input:focus-visible + .slider {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
@@ -874,7 +892,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   align-items: center;
   gap: 10px;
   background: rgba(15, 23, 42, 0.9);
-  color: #f8fafc;
+  color: var(--color-surface-muted);
   padding: 8px 14px;
   border-radius: 999px;
   box-shadow: 0 10px 24px rgba(15, 23, 42, 0.24);
@@ -882,7 +900,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .demo-playback-status {
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 700;
   color: #38bdf8;
   padding: 0 4px;
@@ -891,8 +909,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .btn-playback {
   border: 1px solid rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
-  font-size: 12px;
+  color: var(--color-surface);
+  font-size: var(--font-small);
   font-weight: 600;
   padding: 6px 12px;
   border-radius: 999px;
@@ -917,7 +935,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 
 .modal-content {
   background: white;
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   padding: 20px;
   width: 380px;
   max-width: 90vw;
@@ -930,16 +948,16 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 
 .form-label {
   display: block;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
-  color: #475569;
+  color: var(--color-secondary);
   margin-bottom: 4px;
 }
 
 .form-input {
   width: 100%;
   padding: 8px 10px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--color-border-strong);
   border-radius: 6px;
   font-size: 13px;
   box-sizing: border-box;
@@ -966,15 +984,14 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   flex: 1;
   min-width: 0;
   padding: 8px 10px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
   font-size: 13px;
-  outline: none;
   box-sizing: border-box;
 }
 
 .search-input:focus {
-  border-color: #2563eb;
+  border-color: var(--color-primary);
 }
 
 .btn-icon {
@@ -983,24 +1000,24 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
-  border: 1px solid #cbd5e1;
-  background: #f8fafc;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-muted);
   cursor: pointer;
   font-size: 16px;
-  color: #334155;
+  color: var(--color-body);
   flex-shrink: 0;
 }
 
 .btn-icon:hover {
-  background: #f1f5f9;
+  background: var(--color-surface-soft);
   border-color: #94a3b8;
 }
 
 .btn.recording {
   background: #fee2e2;
-  border-color: #ef4444;
-  color: #ef4444;
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 /* POI 推荐卡片列表 */
@@ -1018,9 +1035,9 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   text-align: left;
   font: inherit;
   box-sizing: border-box;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
   padding: 8px 10px;
   cursor: pointer;
   display: flex;
@@ -1036,7 +1053,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .poi-card:hover {
-  background: #eff6ff;
+  background: var(--color-primary-tint);
   border-color: #3b82f6;
 }
 
@@ -1050,13 +1067,13 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .poi-card-title {
   font-size: 13px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--color-text);
 }
 
 .poi-card-distance {
-  font-size: 11px;
+  font-size: var(--font-small);
   font-weight: 600;
-  color: #2563eb;
+  color: var(--color-primary);
   background: #dbeafe;
   padding: 1px 5px;
   border-radius: 4px;
@@ -1064,8 +1081,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .poi-card-address {
-  font-size: 11px;
-  color: #64748b;
+  font-size: var(--font-small);
+  color: var(--color-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1075,10 +1092,10 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .ai-agent-bubble {
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   padding: 8px 10px;
   margin: 6px 0 8px;
-  font-size: 12px;
+  font-size: var(--font-small);
   color: #166534;
   line-height: 1.5;
   display: none;
@@ -1089,7 +1106,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 .ai-agent-tag {
   font-weight: 700;
   color: #15803d;
-  font-size: 12px;
+  font-size: var(--font-small);
 }
 
 /* 双模式切换栏与实车遥测面板 */
@@ -1097,22 +1114,22 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
-  background: #f1f5f9;
+  background: var(--color-surface-soft);
   padding: 4px;
   border-radius: 10px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--color-border);
 }
 
 .mode-btn {
   border: none;
   background: transparent;
-  color: #475569;
-  font-size: 12px;
+  color: var(--color-secondary);
+  font-size: var(--font-small);
   font-weight: 600;
   padding: 7px 6px;
   border-radius: 7px;
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
 }
 
 .mode-btn:disabled {
@@ -1121,38 +1138,38 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .mode-btn.active[data-mode="live"] {
-  background: #10b981;
-  color: #ffffff;
+  background: var(--color-success);
+  color: var(--color-surface);
 }
 
 .mode-btn.active[data-mode="demo"] {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--color-primary);
+  color: var(--color-surface);
 }
 
 .live-badge {
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   margin-bottom: 8px;
 }
 
 .live-badge.online {
   background: #ecfdf5;
-  color: #047857;
+  color: var(--color-success);
   border: 1px solid #a7f3d0;
 }
 
 .live-badge.offline {
   background: #fffbeb;
-  color: #b45309;
+  color: var(--color-warning);
   border: 1px solid #fde68a;
 }
 
 .live-badge.recalculating {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: var(--color-primary-tint);
+  color: var(--color-primary-hover);
   border: 1px solid #bfdbfe;
 }
 
@@ -1164,8 +1181,8 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .telemetry-item {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
   border-radius: 6px;
   padding: 5px 8px;
   display: flex;
@@ -1174,28 +1191,86 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
 }
 
 .telemetry-label {
-  font-size: 11px;
-  color: #64748b;
+  font-size: var(--font-small);
+  color: var(--color-muted);
 }
 
 .telemetry-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
+  font-size: var(--font-small);
   font-weight: 600;
-  color: #0f172a;
+  color: var(--color-text);
 }
 
 .steps-list li.active-step {
-  color: #1d4ed8;
+  color: var(--color-primary-hover);
   font-weight: 700;
-  background: #eff6ff;
+  background: var(--color-primary-tint);
   border-radius: 4px;
   padding: 2px 4px;
 }
 
 /* Phase 4: independent startup, session transport and route recovery status. */
-.map-skeleton { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #e8edf1; color: #334155; z-index: 2; pointer-events: none; }
-.recovery-banner { position: absolute; left: 12px; right: 12px; bottom: 80px; z-index: 80; display: flex; gap: 12px; align-items: center; padding: 12px; background: #fff; color: #334155; border: 1px solid #94a3b8; border-radius: 8px; }
+.map-skeleton { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #e8edf1; color: var(--color-body); z-index: 2; pointer-events: none; }
+.recovery-banner { position: absolute; left: 12px; right: 12px; bottom: 80px; z-index: 80; display: flex; gap: 12px; align-items: center; padding: 12px; background: var(--color-surface); color: var(--color-body); border: 1px solid #94a3b8; border-radius: var(--radius-control); }
 .recovery-banner button { flex-shrink: 0; padding: 8px 12px; min-height: 44px; cursor: pointer; }
 .map-fault { bottom: 152px; }
 .reroute-status { bottom: 224px; }
+
+/* Phase 5: preserve the light card/dark video system and finish its interaction states. */
+*, *::before, *::after { box-sizing: border-box; }
+body { color: var(--color-body); font-size: 14px; line-height: 1.5; }
+#app { height: 100dvh; }
+button, input { font: inherit; }
+button { min-width: 44px; min-height: 44px; touch-action: manipulation; }
+input:not([type="checkbox"]) { min-height: 44px; }
+button:disabled { cursor: not-allowed; }
+button:focus-visible, input:focus-visible, #split-divider:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 3px;
+}
+input::placeholder { color: var(--color-muted); opacity: 1; }
+.panel-title, .active-dest-name, .video-hud-primary { overflow-wrap: anywhere; }
+.panel-header-row { gap: 12px; }
+.panel-body { overscroll-behavior: contain; }
+.modal-content { max-height: calc(100dvh - 32px); overflow-y: auto; }
+.modal-content h3 { line-height: 1.5; }
+.switch { width: 48px; height: 44px; }
+.slider { inset: 10px 0; }
+.switch input:checked + .slider::before { transform: translateX(24px); }
+.split-divider { position: relative; }
+/* Extend only the central grip's touch area, preserving the 10px split geometry. */
+.split-divider::before { content: ""; position: absolute; top: calc(50% - 40px); bottom: calc(50% - 40px); left: -17px; right: -17px; }
+.video-hud-panel { min-width: 0; }
+.status-indicators-bar, .vision-pane-toolbar { max-width: 100%; flex-wrap: wrap; }
+.status-pill { white-space: normal; }
+.recovery-banner span { min-width: 0; overflow-wrap: anywhere; }
+.workspace-shell.live-split .top-turn-bar { top: 76px; max-width: calc(100% - 24px); width: calc(100% - 24px); }
+
+@media (max-width: 800px) {
+  .top-turn-bar { top: 76px; width: calc(100% - 24px); max-width: calc(100% - 24px); }
+  .demo-playback-bar { bottom: calc(84px + env(safe-area-inset-bottom)); max-width: calc(100% - 24px); width: max-content; flex-wrap: wrap; justify-content: center; border-radius: var(--radius-panel); }
+  .map-controls-dock { bottom: max(16px, env(safe-area-inset-bottom)); gap: 6px; }
+  .vision-overlay-top, .vision-overlay-bottom { left: 10px; right: 10px; gap: 8px; }
+  .vision-tool-btn, .ocr-mode-btn { padding-inline: 8px; }
+  .recovery-banner { left: 8px; right: 8px; gap: 8px; padding: 10px; }
+}
+
+@container navigation-map (max-width: 480px) {
+  #control-panel { top: 76px; max-height: calc(100% - 148px); }
+  .workspace-shell.navigation-active #control-panel { top: 200px; max-height: calc(100% - 360px); }
+  .map-controls-dock { flex-direction: row; flex-wrap: wrap; max-width: calc(100% - 24px); justify-content: flex-end; }
+}
+
+.dialog-error { padding: 10px 12px; color: var(--color-danger); background: #fef2f2; border-radius: var(--radius-control); }
+
+/* Short landscape screens scroll the whole card instead of clipping its fixed sections. */
+@media (max-height: 540px) {
+  #control-panel { top: 76px; max-height: calc(100% - 92px); overflow-y: auto; }
+  .workspace-shell.navigation-active #control-panel { top: 176px; max-height: calc(100% - 192px); overflow-y: auto; }
+  .panel-body { flex: 0 0 auto; overflow: visible; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
