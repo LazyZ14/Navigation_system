@@ -697,7 +697,7 @@ html, body, #app, #workspace-shell, #map-pane, #amap-container {
   color: var(--color-surface);
 }
 .btn-danger:hover:not(:disabled) {
-  background: #b91c1c;
+  background: #991b1b;
 }
 
 .btn:disabled {

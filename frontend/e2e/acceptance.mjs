@@ -173,6 +173,10 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-cancel-end', 'End dialog must initially focus Continue navigation');
     assert(await page.$eval('#workspace-shell', el => el.inert), 'Dialog must make the background inert');
     await screenshot(page, 'end-confirm.png');
+    const dangerBase = await page.$eval('#btn-confirm-end', el => getComputedStyle(el).backgroundColor);
+    await page.hover('#btn-confirm-end');
+    await page.waitForFunction(base => getComputedStyle(document.querySelector('#btn-confirm-end')).backgroundColor !== base, {}, dangerBase);
+    await assertActionContrast(page, '#btn-confirm-end');
     await shiftTab(page);
     assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-confirm-end');
     await page.keyboard.press('Tab');
@@ -360,6 +364,7 @@ try {
 
 
 
+  assert(passed.length > 0, `No acceptance scenarios matched --case=${caseFilter ?? ''}`);
   console.log(`Browser acceptance: ${passed.length} scenarios passed.${screenshots ? ' Screenshots: ' + artifacts : ''}`);
 } finally {
   await browser?.close();
