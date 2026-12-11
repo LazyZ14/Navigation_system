@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -30,3 +31,15 @@ def test_nginx_proxies_websockets_and_returns_404_for_unknown_files():
     assert "try_files $uri $uri/ =404" in nginx
     assert "location /ws/" in nginx
     assert "proxy_set_header Upgrade $http_upgrade" in nginx
+
+
+def test_nginx_preserves_port_in_host_header_for_api_video_and_ws():
+    root = Path(__file__).parents[2]
+    nginx = (root / "frontend" / "nginx.conf").read_text()
+
+    for prefix in ("/api/", "/video/", "/ws/"):
+        match = re.search(rf"location\s+{re.escape(prefix)}\s*\{{[^}}]*\}}", nginx)
+        assert match is not None, f"Missing nginx location block for {prefix}"
+        block = match.group(0)
+        assert "proxy_set_header Host $http_host;" in block, f"{prefix} must forward $http_host"
+        assert "proxy_set_header Host $host;" not in block, f"{prefix} must not strip port via $host"
