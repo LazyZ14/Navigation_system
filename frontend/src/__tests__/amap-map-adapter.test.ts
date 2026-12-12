@@ -5,10 +5,11 @@ function setup() {
   const mapListeners: Record<string, (() => void)[]> = {};
   const domListeners: Record<string, ((event: any) => void)[]> = {};
   const emitMap = (type: string) => mapListeners[type]?.forEach(fn => fn());
-  const zoom = vi.fn(() => {
-    emitMap("zoomstart");
-    queueMicrotask(() => emitMap("zoomstart"));
-  });
+  const makeZoomSpy = () =>
+    vi.fn(() => {
+      emitMap("zoomstart");
+      queueMicrotask(() => emitMap("zoomstart"));
+    });
   const removeDom = vi.fn((type: string, fn: (event: any) => void) => {
     domListeners[type] = (domListeners[type] ?? []).filter((entry) => entry !== fn);
   });
@@ -22,11 +23,11 @@ function setup() {
       removeEventListener: removeDom,
     }),
     getSize: () => ({ height: 800 }),
-    setZoomAndCenter: zoom,
-    setFitView: zoom,
-    zoomIn: zoom,
-    zoomOut: zoom,
-    panTo: zoom,
+    setZoomAndCenter: makeZoomSpy(),
+    setFitView: makeZoomSpy(),
+    zoomIn: makeZoomSpy(),
+    zoomOut: makeZoomSpy(),
+    panTo: makeZoomSpy(),
     setPitch: vi.fn(),
     setRotation: vi.fn(),
     panBy: vi.fn(),
@@ -93,14 +94,62 @@ describe("AMap camera boundary", () => {
     expect(onUser).toHaveBeenCalledOnce();
   });
 
-  it.each([0, 50])("anchors at 68%% using screen pixels after applying %s degree pitch", pitch => {
+  it.each([0, 50])("sets follow camera directly with pre-anchored center at %s degree pitch without calling panBy", pitch => {
     const { adapter, map } = setup();
     adapter.applyFollowCamera([113.58, 22.37], 17, pitch, 270, 600);
     expect(map.setZoomAndCenter).toHaveBeenCalledWith(17, [113.58, 22.37], true);
     expect(map.setPitch).toHaveBeenCalledWith(pitch, true);
     expect(map.setRotation).toHaveBeenCalledWith(270, true);
-    expect(map.panBy).toHaveBeenCalledWith(0, 108, 0);
-    expect(map.panBy.mock.invocationCallOrder[0]).toBeGreaterThan(map.setRotation.mock.invocationCallOrder[0]);
+    expect(map.panBy).not.toHaveBeenCalled();
+  });
+
+  it("skips redundant SDK camera calls when stationary follow camera is unchanged or within epsilon", () => {
+    const { adapter, map } = setup();
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    adapter.applyFollowCamera([113.5800001, 22.3700001], 17.002, 50.01, 270.05);
+
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(1);
+    expect(map.setPitch).toHaveBeenCalledTimes(1);
+    expect(map.setRotation).toHaveBeenCalledTimes(1);
+    expect(map.panBy).not.toHaveBeenCalled();
+  });
+
+  it("updates only center/zoom when pitch and rotation are unchanged", () => {
+    const { adapter, map } = setup();
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    adapter.applyFollowCamera([113.582, 22.371], 17, 50, 270);
+
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(2);
+    expect(map.setPitch).toHaveBeenCalledTimes(1);
+    expect(map.setRotation).toHaveBeenCalledTimes(1);
+  });
+
+  it("invalidates cached follow camera on overview, resize, and user interaction, and honors force=true", () => {
+    const { adapter, map, emitDom, emitMap } = setup();
+    adapter.onUserMapInteraction(() => {});
+
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(1);
+
+    adapter.applyOverviewCamera();
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(2);
+
+    adapter.resize();
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(3);
+
+    emitDom("wheel");
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(4);
+
+    emitMap("dragstart");
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270);
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(5);
+
+    adapter.applyFollowCamera([113.58, 22.37], 17, 50, 270, undefined, true);
+    expect(map.setZoomAndCenter).toHaveBeenCalledTimes(6);
   });
 
   it("auto-cleans partial mount failure and removes DOM listeners & stale overlays on dispose", () => {
