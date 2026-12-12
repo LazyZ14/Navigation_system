@@ -35,6 +35,10 @@ export function fromAmapLngLatTuple(tuple: [number, number]): Wgs84Position {
   return fromAmapGcj02(tupleToGcj02(tuple));
 }
 
+function circularAngleDiffDeg(a: number, b: number): number {
+  return Math.abs((((a - b) % 360) + 540) % 360 - 180);
+}
+
 /**
  * Thin impure wrapper isolating Amap JS API v2 map, marker, driving, and search instances.
  * Preserves Phase 1A behavior while keeping SDK calls decoupled from state transitions.
@@ -53,11 +57,19 @@ export class AmapMapAdapter {
   private activeRoutePolyline: any = null;
   private interactionAbortController: AbortController | null = null;
   private domListenerCleanups: (() => void)[] = [];
+  private lastFollowCamera: {
+    lon: number;
+    lat: number;
+    zoom: number;
+    pitchDeg: number;
+    rotationDeg: number;
+  } | null = null;
 
   mount(AMap: any, containerId: string): void {
     if (this.map) {
       this.dispose();
     }
+    this.lastFollowCamera = null;
     try {
       this.AMap = AMap;
       this.map = new AMap.Map(containerId, {
@@ -115,6 +127,7 @@ export class AmapMapAdapter {
       this.carMarker = null;
       this.poiMarkers = [];
       this.activeRoutePolyline = null;
+      this.lastFollowCamera = null;
     }
   }
 
@@ -147,6 +160,7 @@ export class AmapMapAdapter {
     this.interactionAbortController = controller;
     const activeHandler = () => {
       if (controller?.signal.aborted) return;
+      this.lastFollowCamera = null;
       handler();
     };
     this.map.on("dragstart", activeHandler);
@@ -202,29 +216,50 @@ export class AmapMapAdapter {
     zoom: number,
     pitchDeg: number,
     rotationDeg: number,
-    viewportHeightPx?: number,
+    _viewportHeightPx?: number,
+    force = false,
   ): void {
     if (!this.map) return;
-    if (typeof this.map.setZoomAndCenter === "function") {
-      this.map.setZoomAndCenter(zoom, center, true);
-    } else if (typeof this.map.panTo === "function") {
-      this.map.panTo(center, 0);
+    const prev = this.lastFollowCamera;
+    const centerChanged =
+      prev === null ||
+      Math.abs(center[0] - prev.lon) >= 1e-6 ||
+      Math.abs(center[1] - prev.lat) >= 1e-6;
+    const zoomChanged = prev === null || Math.abs(zoom - prev.zoom) >= 0.01;
+    const pitchChanged = prev === null || Math.abs(pitchDeg - prev.pitchDeg) >= 0.1;
+    const rotationChanged =
+      prev === null || circularAngleDiffDeg(rotationDeg, prev.rotationDeg) >= 0.2;
+
+    if (!force && !centerChanged && !zoomChanged && !pitchChanged && !rotationChanged) {
+      return;
     }
-    if (typeof this.map.setPitch === "function") {
+
+    if (force || centerChanged || zoomChanged) {
+      if (typeof this.map.setZoomAndCenter === "function") {
+        this.map.setZoomAndCenter(zoom, center, true);
+      } else if (typeof this.map.panTo === "function") {
+        this.map.panTo(center, 0);
+      }
+    }
+    if ((force || pitchChanged) && typeof this.map.setPitch === "function") {
       this.map.setPitch(pitchDeg, true);
     }
-    if (typeof this.map.setRotation === "function") {
+    if ((force || rotationChanged) && typeof this.map.setRotation === "function") {
       this.map.setRotation(rotationDeg, true);
     }
-    const height = viewportHeightPx ?? this.map.getSize?.().height;
-    if (Number.isFinite(height) && height > 0 && typeof this.map.panBy === "function") {
-      // panBy uses screen pixels (positive Y moves the map down), including under 3D pitch.
-      this.map.panBy(0, height * 0.18, 0);
-    }
+
+    this.lastFollowCamera = {
+      lon: center[0],
+      lat: center[1],
+      zoom,
+      pitchDeg,
+      rotationDeg,
+    };
   }
 
   applyOverviewCamera(): void {
     if (!this.map) return;
+    this.lastFollowCamera = null;
     if (typeof this.map.setPitch === "function") {
       this.map.setPitch(0, false, 200);
     }
@@ -243,6 +278,7 @@ export class AmapMapAdapter {
 
   setPitch(pitchDeg: number): void {
     if (!this.map) return;
+    this.lastFollowCamera = null;
     if (typeof this.map.setPitch === "function") {
       this.map.setPitch(pitchDeg, false, 200);
     }
@@ -250,6 +286,7 @@ export class AmapMapAdapter {
 
   zoomIn(): void {
     if (!this.map) return;
+    this.lastFollowCamera = null;
     if (typeof this.map.zoomIn === "function") {
       this.map.zoomIn();
     }
@@ -257,12 +294,14 @@ export class AmapMapAdapter {
 
   zoomOut(): void {
     if (!this.map) return;
+    this.lastFollowCamera = null;
     if (typeof this.map.zoomOut === "function") {
       this.map.zoomOut();
     }
   }
 
   resize(): void {
+    this.lastFollowCamera = null;
     if (this.map && typeof this.map.resize === "function") {
       this.map.resize();
     }
@@ -275,15 +314,18 @@ export class AmapMapAdapter {
   }
 
   panTo(lngLat: [number, number]): void {
+    this.lastFollowCamera = null;
     this.map?.panTo(lngLat);
   }
 
   setZoomAndCenter(zoom: number, lngLat: [number, number]): void {
+    this.lastFollowCamera = null;
     this.map?.setZoomAndCenter(zoom, lngLat);
   }
 
   setFitView(includeOriginDestOnly = false): void {
     if (!this.map) return;
+    this.lastFollowCamera = null;
     if (includeOriginDestOnly) {
       this.map.setFitView([this.originMarker, this.destMarker].filter(Boolean));
     } else {
@@ -293,6 +335,7 @@ export class AmapMapAdapter {
 
   setFitViewWithPois(): void {
     if (!this.map) return;
+    this.lastFollowCamera = null;
     this.map.setFitView([this.carMarker, this.originMarker, ...this.poiMarkers].filter(Boolean));
   }
 
@@ -421,6 +464,7 @@ export class AmapMapAdapter {
   }
 
   clearSessionOverlays(): void {
+    this.lastFollowCamera = null;
     if (this.carMarker) {
       if (typeof this.carMarker.stopMove === "function") {
         this.carMarker.stopMove();

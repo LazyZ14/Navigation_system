@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeAnchorOffsetCenterGcj,
   computeAutoZoom,
   MapCameraController,
   shortestAngleDeltaDeg,
@@ -75,21 +76,95 @@ describe("MapCameraController (UI-23, UI-32~36)", () => {
     expect(urbanSlow).toBeGreaterThan(highwayCruise);
   });
 
-  it.each(["2d", "3d"] as const)("leaves %s screen anchoring to the SDK adapter for every viewport height (UI-34)", perspective => {
+  it.each(["2d", "3d"] as const)("shifts %s centerGcj forward along headingDeg and scales with viewportHeightPx for 68%% anchor (UI-34)", perspective => {
     const vehicle = { lat: 22.37, lon: 113.58 };
-    for (const viewportHeightPx of [600, 1200]) {
-      const frame = new MapCameraController().computeFollowFrame({
+    const frameSmall = new MapCameraController().computeFollowFrame({
+      vehicleGcj: vehicle,
+      headingDeg: 90,
+      speedMps: 8,
+      gpsHealth: "normal",
+      distanceToNextManeuverM: 400,
+      perspective,
+      viewportHeightPx: 600,
+    });
+    const frameLarge = new MapCameraController().computeFollowFrame({
+      vehicleGcj: vehicle,
+      headingDeg: 90,
+      speedMps: 8,
+      gpsHealth: "normal",
+      distanceToNextManeuverM: 400,
+      perspective,
+      viewportHeightPx: 1200,
+    });
+
+    expect(frameSmall.centerGcj.lon).toBeGreaterThan(vehicle.lon);
+    expect(frameSmall.centerGcj.lat).toBeCloseTo(vehicle.lat, 5);
+    expect(frameSmall.rotationDeg).toBe(270);
+
+    const deltaSmall = frameSmall.centerGcj.lon - vehicle.lon;
+    const deltaLarge = frameLarge.centerGcj.lon - vehicle.lon;
+    expect(deltaLarge / deltaSmall).toBeCloseTo(2.0, 2);
+  });
+
+  it("applies 3D perspective compensation to computeAnchorOffsetCenterGcj at pitch 50 deg vs 2D pitch 0", () => {
+    const vehicle = { lat: 22.37, lon: 113.58 };
+    const center2d = computeAnchorOffsetCenterGcj(vehicle, 0, 17.2, 0, 800);
+    const center3d = computeAnchorOffsetCenterGcj(vehicle, 0, 17.2, 50, 800);
+
+    const offset2d = center2d.lat - vehicle.lat;
+    const offset3d = center3d.lat - vehicle.lat;
+    expect(offset2d).toBeGreaterThan(0);
+    expect(offset3d / offset2d).toBeGreaterThan(1.1);
+    expect(offset3d / offset2d).toBeLessThan(1.6);
+  });
+
+  it("converges smoothly and returns identical frame values once stationary", () => {
+    const cam = new MapCameraController();
+    const vehicle = { lat: 22.37, lon: 113.58 };
+
+    // Initialize at high speed far from turn (zoom 15.5, heading 0)
+    cam.computeFollowFrame({
+      vehicleGcj: vehicle,
+      headingDeg: 0,
+      speedMps: 25,
+      gpsHealth: "normal",
+      distanceToNextManeuverM: 1000,
+      perspective: "3d",
+      viewportHeightPx: 800,
+    });
+
+    // Stop near a maneuver (target zoom 18.0) and run stationary ticks until settled
+    let latest = cam.computeFollowFrame({
+      vehicleGcj: vehicle,
+      headingDeg: 0,
+      speedMps: 0,
+      gpsHealth: "normal",
+      distanceToNextManeuverM: 100,
+      perspective: "3d",
+      viewportHeightPx: 800,
+    });
+    for (let i = 0; i < 30; i++) {
+      latest = cam.computeFollowFrame({
         vehicleGcj: vehicle,
-        headingDeg: 90,
-        speedMps: 8,
+        headingDeg: 0,
+        speedMps: 0,
         gpsHealth: "normal",
-        distanceToNextManeuverM: 400,
-        perspective,
-        viewportHeightPx,
+        distanceToNextManeuverM: 100,
+        perspective: "3d",
+        viewportHeightPx: 800,
       });
-      expect(frame.centerGcj).toEqual(vehicle);
-      expect(frame.rotationDeg).toBe(270);
     }
+    const next = cam.computeFollowFrame({
+      vehicleGcj: vehicle,
+      headingDeg: 0,
+      speedMps: 0,
+      gpsHealth: "normal",
+      distanceToNextManeuverM: 100,
+      perspective: "3d",
+      viewportHeightPx: 800,
+    });
+    expect(latest.zoom).toBe(18);
+    expect(next).toEqual(latest);
   });
 
   it("applies 3D pitch by default and 0 pitch in 2D mode (UI-35)", () => {
