@@ -849,7 +849,7 @@ function bootstrapAmapPage(): void {
       videoViewport.invalidateSize();
       if (state.layout.viewMode !== "live_video_fullscreen") {
         mapAdapter.resize();
-        applyFollowCameraIfNeeded();
+        applyFollowCameraIfNeeded(true);
       }
     }
 
@@ -1031,7 +1031,7 @@ function bootstrapAmapPage(): void {
     applyFollowCameraIfNeeded();
   }
 
-  function applyFollowCameraIfNeeded(): void {
+  function applyFollowCameraIfNeeded(force = false): void {
     const state = store.getState();
     if (!mapAdapter.isMounted() || !lastVehicleGcj) return;
     if (!isNavigationActive(state) || state.mapCamera.viewportMode !== "following") return;
@@ -1052,6 +1052,7 @@ function bootstrapAmapPage(): void {
       frame.pitchDeg,
       frame.rotationDeg,
       mapContainerEl.clientHeight || 800,
+      force,
     );
   }
 
@@ -2406,7 +2407,7 @@ function bootstrapAmapPage(): void {
     if (state.layout.viewMode !== "single_map") clampLayoutSplitRatio();
     if (state.layout.viewMode !== "live_video_fullscreen") {
       mapAdapter.resize();
-      applyFollowCameraIfNeeded();
+      applyFollowCameraIfNeeded(true);
     }
     renderVisionBbox(store.getState());
   });
@@ -2444,7 +2445,7 @@ function bootstrapAmapPage(): void {
     store.dispatch({ type: "MAP_RECENTER" });
     const state = store.getState();
     if (isNavigationActive(state) && lastVehicleGcj) {
-      applyFollowCameraIfNeeded();
+      applyFollowCameraIfNeeded(true);
     } else if (lastVehicleGcj) {
       mapAdapter.setZoomAndCenter(16, [lastVehicleGcj.lon, lastVehicleGcj.lat]);
     }
@@ -2461,7 +2462,7 @@ function bootstrapAmapPage(): void {
     store.dispatch({ type: "MAP_SET_PERSPECTIVE", perspective: next });
     const state = store.getState();
     if (isNavigationActive(state) && state.mapCamera.viewportMode === "following" && lastVehicleGcj) {
-      applyFollowCameraIfNeeded();
+      applyFollowCameraIfNeeded(true);
     } else if (state.mapCamera.viewportMode !== "overview") {
       mapAdapter.setPitch(next === "3d" ? 50 : 0);
     }
