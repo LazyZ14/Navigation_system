@@ -20,10 +20,14 @@ export interface FollowCameraFrame {
   effectiveHeadingDeg: number;
 }
 
+const DEFAULT_ANCHOR_Y = 0.68;
+const DEFAULT_CAMERA_FOV_DEG = 36.87;
 const DEFAULT_3D_PITCH_DEG = 50;
 const MIN_HEADING_UPDATE_SPEED_MPS = 1.5;
 const HEADING_SMOOTH_ALPHA = 0.28;
+const HEADING_SNAP_EPSILON_DEG = 0.2;
 const ZOOM_SMOOTH_ALPHA = 0.25;
+const ZOOM_SNAP_EPSILON = 0.02;
 
 export function normalizeDeg(deg: number): number {
   const mod = deg % 360;
@@ -69,6 +73,45 @@ export function computeAutoZoom(
 }
 
 /**
+ * UI-34: Shift map center forward along `headingDeg` so the vehicle renders at
+ * `anchorY` (0.65-0.70) vertically down the viewport without a secondary `panBy` call,
+ * compensating for 3D perspective foreshortening at `pitchDeg`.
+ */
+export function computeAnchorOffsetCenterGcj(
+  vehicleGcj: GcjPoint,
+  headingDeg: number,
+  zoom: number,
+  pitchDeg: number,
+  viewportHeightPx: number,
+  anchorY = DEFAULT_ANCHOR_Y,
+): GcjPoint {
+  if (!Number.isFinite(viewportHeightPx) || viewportHeightPx <= 0) {
+    return { ...vehicleGcj };
+  }
+  const offsetFraction = Math.max(0, Math.min(0.35, anchorY - 0.5));
+  const offsetPx = offsetFraction * viewportHeightPx;
+  const latRad = (vehicleGcj.lat * Math.PI) / 180;
+  const metersPerPixel = (156543.03392 * Math.cos(latRad)) / Math.pow(2, zoom);
+  const clampedPitchDeg = Math.max(0, Math.min(75, Number.isFinite(pitchDeg) ? pitchDeg : 0));
+  const pitchRad = (clampedPitchDeg * Math.PI) / 180;
+  const tanHalfFov = Math.tan(((DEFAULT_CAMERA_FOV_DEG / 2) * Math.PI) / 180);
+  const t = offsetFraction * 2 * tanHalfFov;
+  const perspectiveDenom = Math.cos(pitchRad) + t * Math.sin(pitchRad);
+  const forwardM = (offsetPx * metersPerPixel) / Math.max(0.25, perspectiveDenom);
+
+  const headingRad = (normalizeDeg(headingDeg) * Math.PI) / 180;
+  const northM = forwardM * Math.cos(headingRad);
+  const eastM = forwardM * Math.sin(headingRad);
+
+  const dLat = northM / 111_320;
+  const dLon = eastM / (111_320 * Math.max(0.1, Math.cos(latRad)));
+  return {
+    lat: vehicleGcj.lat + dLat,
+    lon: vehicleGcj.lon + dLon,
+  };
+}
+
+/**
  * Pure deterministic vehicle map camera controller (UI-23, UI-32~36).
  */
 export class MapCameraController {
@@ -96,9 +139,10 @@ export class MapCameraController {
         this.smoothedHeadingDeg = targetHeading;
       } else {
         const delta = shortestAngleDeltaDeg(this.smoothedHeadingDeg, targetHeading);
-        this.smoothedHeadingDeg = normalizeDeg(
-          this.smoothedHeadingDeg + delta * HEADING_SMOOTH_ALPHA,
-        );
+        this.smoothedHeadingDeg =
+          Math.abs(delta) < HEADING_SNAP_EPSILON_DEG
+            ? targetHeading
+            : normalizeDeg(this.smoothedHeadingDeg + delta * HEADING_SMOOTH_ALPHA);
       }
     }
 
@@ -108,14 +152,21 @@ export class MapCameraController {
     if (this.smoothedZoom === null) {
       this.smoothedZoom = targetZoom;
     } else if (input.gpsHealth !== "unavailable") {
-      this.smoothedZoom = this.smoothedZoom + (targetZoom - this.smoothedZoom) * ZOOM_SMOOTH_ALPHA;
+      const nextZoom = this.smoothedZoom + (targetZoom - this.smoothedZoom) * ZOOM_SMOOTH_ALPHA;
+      this.smoothedZoom =
+        Math.abs(targetZoom - nextZoom) < ZOOM_SNAP_EPSILON ? targetZoom : nextZoom;
     }
 
     const zoom = this.smoothedZoom;
     const pitchDeg = input.perspective === "3d" ? DEFAULT_3D_PITCH_DEG : 0;
     const rotationDeg = normalizeDeg(-effectiveHeadingDeg);
-    // The SDK adapter applies the 68% screen anchor after 3D projection.
-    const centerGcj = { ...input.vehicleGcj };
+    const centerGcj = computeAnchorOffsetCenterGcj(
+      input.vehicleGcj,
+      effectiveHeadingDeg,
+      zoom,
+      pitchDeg,
+      input.viewportHeightPx,
+    );
 
     return {
       centerGcj,

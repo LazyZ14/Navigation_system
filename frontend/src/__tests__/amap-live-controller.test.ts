@@ -448,4 +448,119 @@ describe("AmapLiveController", () => {
     expect(controller.getSnapshot().arrived).toBe(false);
     expect(controller.getSnapshot().match).toBeNull();
   });
+
+  it("does not repeatedly auto-reroute from the same stationary off-route coordinate, preserves non-null match on reroute, and resumes auto-reroute after moving >= 15m", async () => {
+    const snapshots: LiveNavSnapshot[] = [];
+    const newRouteStart = wgs84ToGcj02(22.3720, 113.5800);
+    const newRouteEnd = wgs84ToGcj02(22.3750, 113.5800);
+    const rerouted = buildIndexedAmapRoute({
+      distance: 330,
+      time: 40,
+      steps: [{ instruction: "沿新规划路段向北直行", path: [[newRouteStart.lon, newRouteStart.lat], [newRouteEnd.lon, newRouteEnd.lat]] }],
+    });
+    const recalc = vi.fn(async (_origin: GcjPoint) => rerouted);
+    const controller = new AmapLiveController({
+      onSnapshot: (s) => snapshots.push(s),
+      requestRecalculateRoute: recalc,
+    });
+
+    controller.setMode("live");
+    controller.setActiveRoute(buildZhuhaiNorthRouteFromWgs());
+
+    // Stationary >50m east of initial route: 3 fixes trigger 1 auto-reroute.
+    for (let i = 1; i <= 3; i++) {
+      controller.ingestFix(
+        makeFix({ sequence: i, lat: 22.3720, lon: 113.5800, speed_mps: 0, accuracy_m: 8 }, i * 1000),
+        BASE_TIME_MS + i * 1000 + 20,
+      );
+    }
+    expect(recalc).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const afterReroute = snapshots[snapshots.length - 1];
+    expect(afterReroute.match).not.toBeNull();
+    expect(afterReroute.match?.distanceToNextManeuverM).toBeGreaterThanOrEqual(0);
+
+    // Move ~200m further east so it stays off even the new route, then keep stationary/micro-jittering (< 15m) past 10s cooldown.
+    // Wait: let's keep it off BOTH routes by testing with a route that remains >50m away from (22.3720, 113.5800)!
+    const farRouteStart = wgs84ToGcj02(22.3720, 113.5820);
+    const farRouteEnd = wgs84ToGcj02(22.3750, 113.5820);
+    const stillFarRoute = buildIndexedAmapRoute({
+      distance: 330,
+      time: 40,
+      steps: [{ instruction: "远端道路", path: [[farRouteStart.lon, farRouteStart.lat], [farRouteEnd.lon, farRouteEnd.lat]] }],
+    });
+    const recalcFar = vi.fn(async (_origin: GcjPoint) => stillFarRoute);
+    const farSnapshots: LiveNavSnapshot[] = [];
+    const stationaryController = new AmapLiveController({
+      onSnapshot: (s) => farSnapshots.push(s),
+      requestRecalculateRoute: recalcFar,
+    });
+    stationaryController.setMode("live");
+    stationaryController.setActiveRoute(buildZhuhaiNorthRouteFromWgs());
+
+    for (let i = 1; i <= 3; i++) {
+      stationaryController.ingestFix(
+        makeFix({ sequence: i, lat: 22.3720, lon: 113.5800, speed_mps: 0, accuracy_m: 8 }, i * 1000),
+        BASE_TIME_MS + i * 1000 + 20,
+      );
+    }
+    expect(recalcFar).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(farSnapshots[farSnapshots.length - 1].match).not.toBeNull();
+
+    // Past 10s cooldown at exact same point or <15m jitter -> must NOT auto-reroute again
+    for (let i = 4; i <= 7; i++) {
+      const t = 14_000 + (i - 4) * 2000;
+      stationaryController.ingestFix(
+        makeFix({ sequence: i, lat: 22.37202, lon: 113.58002, speed_mps: 0, accuracy_m: 8 }, t),
+        BASE_TIME_MS + t + 20,
+      );
+    }
+    expect(recalcFar).toHaveBeenCalledTimes(1);
+
+    // Move >= 15m -> automatic rerouting resumes
+    stationaryController.ingestFix(
+      makeFix({ sequence: 8, lat: 22.3720, lon: 113.5806, speed_mps: 6, accuracy_m: 8 }, 24_000),
+      BASE_TIME_MS + 24_020,
+    );
+    expect(recalcFar).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // When a stationary recalc fails (recalcFailed=true), auto-reroute stays suppressed without movement,
+    // while explicit manual retryRecalculate() after cooldown is still allowed.
+    let returnNull = true;
+    const recalcFailThenRecover = vi.fn(async (_origin: GcjPoint) =>
+      returnNull ? null : stillFarRoute,
+    );
+    const retryController = new AmapLiveController({
+      onSnapshot() {},
+      requestRecalculateRoute: recalcFailThenRecover,
+    });
+    retryController.setMode("live");
+    retryController.setActiveRoute(buildZhuhaiNorthRouteFromWgs());
+    for (let i = 1; i <= 3; i++) {
+      retryController.ingestFix(
+        makeFix({ sequence: i, lat: 22.3720, lon: 113.5800, speed_mps: 0, accuracy_m: 8 }, i * 1000),
+        BASE_TIME_MS + i * 1000 + 20,
+      );
+    }
+    expect(recalcFailThenRecover).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Past 10s cooldown while stationary -> auto-reroute does not repeat
+    retryController.ingestFix(
+      makeFix({ sequence: 4, lat: 22.37201, lon: 113.58001, speed_mps: 0, accuracy_m: 8 }, 15_000),
+      BASE_TIME_MS + 15_020,
+    );
+    expect(recalcFailThenRecover).toHaveBeenCalledTimes(1);
+
+    returnNull = false;
+    expect(retryController.retryRecalculate(BASE_TIME_MS + 16_000)).toBe(true);
+    expect(recalcFailThenRecover).toHaveBeenCalledTimes(2);
+  });
 });

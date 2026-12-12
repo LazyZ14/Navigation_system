@@ -1,5 +1,6 @@
 import { wgs84ToGcj02 } from "./coord-transform";
 import {
+  distanceBetweenGcjM,
   matchPointToAmapRoute,
   UnroutedJitterFilter,
   type AmapRouteMatch,
@@ -56,6 +57,7 @@ const MAX_RECALC_ACCURACY_M = GPS_NORMAL_MAX_ACCURACY_M;
 const OFF_ROUTE_DISTANCE_M = 50;
 const OFF_ROUTE_STRIKES = 3;
 const RECALC_COOLDOWN_MS = 10_000;
+const MIN_AUTO_REROUTE_DISPLACEMENT_M = 15;
 
 export function evaluateGpsHealth(
   online: boolean,
@@ -98,6 +100,7 @@ export class AmapLiveController {
   private recalculating = false;
   private recalcFailed = false;
   private lastRecalcTriggerMs = -Infinity;
+  private lastRecalcOriginGcj: GcjPoint | null = null;
   private arrived = false;
 
   constructor(callbacks: AmapLiveControllerCallbacks) {
@@ -144,6 +147,7 @@ export class AmapLiveController {
     this.recalculating = false;
     this.recalcFailed = false;
     this.lastRecalcTriggerMs = -Infinity;
+    this.lastRecalcOriginGcj = null;
     this.offRouteCount = 0;
     this.previousMatch = null;
     this.match = null;
@@ -167,6 +171,7 @@ export class AmapLiveController {
     this.offRouteCount = 0;
     this.recalculating = false;
     this.recalcFailed = false;
+    this.lastRecalcOriginGcj = null;
     this.arrived = route !== null && arrived;
   }
 
@@ -247,6 +252,7 @@ export class AmapLiveController {
       this.previousMatch = routeMatch;
       this.offRouteCount = 0;
       this.recalcFailed = false;
+      this.lastRecalcOriginGcj = null;
 
       if (routeMatch.arrived) {
         this.arrived = true;
@@ -277,10 +283,14 @@ export class AmapLiveController {
     }
 
     const inCooldown = nowMs - this.lastRecalcTriggerMs < RECALC_COOLDOWN_MS;
+    const movedSinceLastRecalc =
+      this.lastRecalcOriginGcj === null ||
+      distanceBetweenGcjM(gcj, this.lastRecalcOriginGcj) >= MIN_AUTO_REROUTE_DISPLACEMENT_M;
     const canRecalc =
       this.offRouteCount >= OFF_ROUTE_STRIKES &&
       !this.recalculating &&
-      !inCooldown;
+      !inCooldown &&
+      movedSinceLastRecalc;
 
     if (canRecalc) {
       void this.triggerRecalculation(gcj, nowMs);
@@ -339,6 +349,7 @@ export class AmapLiveController {
     this.recalculating = true;
     this.recalcFailed = false;
     this.lastRecalcTriggerMs = nowMs;
+    this.lastRecalcOriginGcj = { ...originGcj };
     this.statusText = "🔄 检测到偏航，正在重新规划路线...";
     this.emitSnapshot();
 
@@ -356,8 +367,9 @@ export class AmapLiveController {
     this.recalculating = false;
     if (newRoute && newRoute.path.length >= 2) {
       this.activeRoute = newRoute;
-      this.previousMatch = null;
-      this.match = null;
+      const postMatch = matchPointToAmapRoute(originGcj, newRoute, null, this.displayHeadingDeg);
+      this.match = postMatch;
+      this.previousMatch = postMatch.distanceToRouteM <= OFF_ROUTE_DISTANCE_M ? postMatch : null;
       this.offRouteCount = 0;
       this.recalcFailed = false;
       this.arrived = false;
